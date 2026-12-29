@@ -5,8 +5,8 @@
 > **原始数据持久化**：
 > - SQLite 持久化记录：`.synapse/tasks.sqlite3` → `experiments` 表（`id=1: EXP-001`，`id=2: EXP-002`，可被「Alpha 与研究」离线导出包直接纳入）
 > - 结构化原始报告（本地运行后生成）：`.synapse/exp001_report.json`、`.synapse/exp002_report.json`
-> **硬件与模型环境**：Windows 11 · 32 逻辑核 CPU · 31.8 GB RAM · NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)；本地生成模型 `neutrino-2` (`http://127.0.0.1:8765/v1`, 16K 上下文)；本地决策模型 `JevK5` (`http://127.0.0.1:8792`, CPU)；云端高端代理模型 `deepseek-flash` (`https://api.deepseek.com/v1`)。
-> **科学诚实声明**：所有数值均为本机实时运行采集的真实数据，未做任何估算或虚构；对实验暴露的局限性、天花板效应（Ceiling Effect）与混淆因素均如实披露。
+> **硬件与模型环境**：Windows 11 · 32 逻辑核 CPU · 31.8 GB RAM · NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)；本地生成模型 `neutrino-2`（Fermion Research 26.4B 循环推理模型，4.80 GB <2-bit + Fermion-KV 4-bit Radix Cache，16K 上下文）；本地决策模型 `JevK5-4B`（`jevk5-4b-v0.3-q5_k_m`，基于 `Qwen3.5-4B` 的 Apache-2.0 System One 模型，CPU `/v1/systemone`）；云端高端代理模型 `deepseek-flash`（DeepSeek 官方 API `DeepSeek-V4.1-Flash-1214`，`https://api.deepseek.com/v1`）。
+> **科学诚实声明**：所有数值均为本机实时运行采集的真实数据，未做任何估算或虚构；对实验暴露的局限性、天花板效应（Ceiling Effect）与混淆因素均如实披露。**特别提醒**：`EXP-001` 中观测到的 `5.07x` 产出倍率产生于云端 `max_tokens=4096` 受限条件（对照组 8/13 次撞截断），不代表通用场景倍率；公平的同模型云端成本对比请参阅 [`EXP_003_DEEPSEEK_REPORT.md`](EXP_003_DEEPSEEK_REPORT.md)（`16384` 上限、两组均 18/18 满通）。
 
 ---
 

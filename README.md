@@ -18,35 +18,38 @@
 
 ---
 
-## Key Conclusions (TL;DR)
+## Observed Results (Single-Machine Reproducible Benchmarks)
 
-Before reading any architecture docs, here is what **Synapse V2.1** actually achieves in reproducible benchmarks:
+All numbers below come directly from reproducible scripts in this repository on a single developer machine (no extrapolated or simulated metrics). Read the **Scope & Limitations** right beneath the table before generalizing to other models or workloads.
 
-| Experiment | Baseline | With Synapse | Measured Impact |
+| Experiment | Baseline | With Synapse | Observed Delta & Scope |
 | :--- | :--- | :--- | :--- |
-| **Local 16K Model · 2×2×2 Ablation** ([`EXP-003`](docs/EXP_003_ABLATION_REPORT.md), 32 runs, `n=2`/arm, 14 protected L5 tests) | `50%` full pass (`13.0/14`)<br>`243.21 ± 98.15s` wall time<br>`0.0%` KV hit · `2/4` routing | **`100%` full pass (`14.0/14`)**<br>**`174.32 ± 0.10s`** warm wall time<br>**`72.0%`** cross-task prefix / **`89.4%`** warm Radix KV · **`4/4`** routing | **+50 pp pass rate**, **28.3% faster** (warm), deterministic replay stability (`±0.10s`) |
-| **Implicit Routing · 10-Task Suite** ([`EXP-002`](docs/EXP_001_002_REPORT.md), keyword-free tasks) | `2/10` (`20%`) Python rules | **`9/10` (`90%`)** `async` / **`10/10` (`100%`)** `sync` | **+70 pp accuracy** with **`0.61s`** exposed async scheduling overhead (`38.0s` CPU work hidden) |
-| **Same-Model Cloud Cost** ([`EXP-003-DS`](docs/EXP_003_DEEPSEEK_REPORT.md), 5 modules, 18 protected tests, `deepseek-flash`) | `18/18` pass (2 rounds, hit truncation)<br>`53.75%` cache hit · `21,747` output tokens<br>`$0.027145` total | **`18/18` pass** (5/5 first-try, 0 retries)<br>**`81.37%`** cache hit · **`17,320`** output tokens<br>**`$0.021682` total (Planner + 5 Workers included)** | **-20.13% total API cost (incl. Planner)**, **-26.1% reasoning tokens**, **-19.34%** even at 40:1 cache ratio (**-10.92%** with zero cache discount) |
-| **Runtime Footprint** | Docker / Node / Redis / heavy agent SDKs | **Pure Python 3.10+ stdlib + SQLite WAL + Git** | **Zero `pip install`**, loopback-only web UI (`127.0.0.1:8787`), **252 unit & integration tests** |
+| **Local 16K Model · 2×2×2 Ablation** ([`EXP-003`](docs/EXP_003_ABLATION_REPORT.md), 32 runs, `n=2`/arm, 14 protected L5 tests) | **Cold**: `50%` full pass (`13.0/14`), `240.78 ± 95.03s`<br>**Warm**: `50%` (`13.0/14`), `243.21 ± 98.15s`<br>KV `0.0%` · Routing `1/2 (50%)` | **Cold**: **`100%` (`14.0/14`)**, `244.03 ± 4.99s`<br>**Warm**: **`100%` (`14.0/14`)**, **`174.32 ± 0.10s`**<br>Cross-task KV **`72.0%`** / Warm Radix KV **`89.4%`** · Routing **`4/4 (100%)`** | **+50 pp pass rate** (`0/48` vs `26/29` truncations); warm **-28.3%** wall time (largely from `T4` read-only `artifact_hit` saving ~49s on unchanged code); deterministic replay jitter `±0.10s` (`n=2`, `temp=0`) |
+| **Implicit Routing · 10-Task Suite** ([`EXP-002`](docs/EXP_001_002_REPORT.md), 10 keyword-free tasks) | `2/10 (20%)` Python rules<br>Wall `201.24s` · Pass `10/10` | **`9/10 (90%)`** `async` / **`10/10 (100%)`** `sync`<br>`async` Wall `214.66s` · Pass `10/10` | **+70 pp routing accuracy**; `async` hides `38.02s` CPU classification down to **`0.61s`** (`wall - gen`), while upgrading 5 tasks to `medium` adds `+13.51s` generation time (ceiling effect: both arms passed `10/10`) |
+| **Same-Model Cloud Cost** ([`EXP-003-DS`](docs/EXP_003_DEEPSEEK_REPORT.md), 5 modules, 18 protected tests, `deepseek-flash`) | `18/18` pass (2 rounds, hit `16384` cap)<br>Cache `53.75%` · Out `21,747` tok<br>Total `$0.027145` | **`18/18` pass** (5/5 first-try, 0 retries)<br>Cache **`81.37%`** · Out **`17,320`** tok<br>Total **`$0.021682`** (Planner `$0.001843` + 5 Workers `$0.019839`) | **-20.13% total API cost (Planner included)**, **-26.1% reasoning tokens**; sensitivity check: **-19.34%** at 40:1 cache ratio, **-10.92%** even at zero cache discount |
+| **Runtime Footprint** | Docker / Node / Redis / heavy agent SDKs | **Pure Python 3.10+ stdlib + SQLite WAL + Git** | **Zero `pip install`**, loopback-only web UI (`127.0.0.1:8787`), **252 automated tests** |
+
+**Key Scope & Limitations**:
+- **KV Cache Reporting**: Strictly read from backend `usage.prompt_tokens_details.cached_tokens / prompt_tokens` (never locally estimated). True cross-task prefix reuse across distinct tasks is **`72.0%`** (`11,296 / 15,681` tokens sharing a `2,824`-token prefix); warm-run `89.4%–100.0%` reflects multi-prefix Radix KV retention on identical reruns.
+- **Artifact Cache Applicability**: Group H's ~49s warm-run drop comes from `T4` hitting the read-only artifact cache (`0ms`). Because file changes automatically invalidate cached artifacts, this gain applies to repeated queries on unchanged modules, not post-edit re-reviews.
+- **`0.61s` Async vs Cold Sync Ablation**: `EXP-002` measured `0.61s` (`wall - gen`) under production `Engine` `async` lookahead; `EXP-003` called Jev synchronously per task for strict variable isolation (clean `H vs E` cold delta is `+18.26s`, of which `+13.44s` is sync wait).
+- **Early `EXP-001` Caveat**: The `5.07x` output-per-cloud-token figure in `EXP-001` occurred under a `4096` cloud `max_tokens` cap (8/13 truncations) and is not a general multiplier; use `EXP-003-DS` (`16384` cap, 18/18 both arms) for fair cloud comparisons.
 
 <details>
-<summary><strong>Benchmark Models, Hardware & Methodological Boundaries (Transparency Notes)</strong></summary>
+<summary><strong>Exact Models & Hardware Used in Historical Reports</strong></summary>
 
-- **Exact Models & Hardware Used in Historical Reports** *(Synapse itself is model-agnostic; fresh installs bind no models)*:
-  - **Local Worker (`neutrino-2`)**: Fermion Research's compressed 26.4B looped reasoning model (based on *Inkling-2-Mini* by Thinking Machines Lab, 4.80 GB sub-2-bit weights + **Fermion-KV** 4-bit multi-prefix Radix KV cache), run on Windows 11 · RTX 4060 Laptop GPU (8 GB VRAM) · 32-thread CPU · 31.8 GB RAM at `16K` context, `max_tokens=4096`.
-  - **Local Classifier (`JevK5-4B`)**: `jevk5-4b-v0.3-q5_k_m` (Apache-2.0 open-weight System One model fine-tuned on **`Qwen3.5-4B`**, `Q5_K_M` GGUF, CPU `/v1/systemone`, single forward pass with calibrated choice probabilities).
-  - **Cloud Control (`deepseek-flash`)**: Official DeepSeek API model ID for **`DeepSeek-V4.1-Flash`** (`DeepSeek-V4.1-Flash-1214`, `https://api.deepseek.com/v1`), using pricing verified on 2026-12-29 (`$0.006/1M` peak cache hit, `$0.30/1M` miss, `$1.20/1M` output; 50% off-peak).
-- **KV Cache Metric Integrity**: `kv_cache_hit_rate` is strictly computed from backend-reported `usage.prompt_tokens_details.cached_tokens / prompt_tokens` (never estimated locally). On distinct tasks (`E cyc=1 cold`), real cross-task prefix reuse is **`72.0%`** (`11,296 / 15,681` tokens sharing a `2,824`-token prefix). Warm-cycle `89.4%–100.0%` occurs because Fermion-KV retains multiple prior prompts in its Radix KV pool across identical reruns.
-- **Sample Size & Artifact Cache Caveats**: Each `EXP-003` arm ran `n=2` cold/warm cycles (`temperature=0`), so `±0.10s` reflects deterministic replay stability rather than multi-tenant variance. Group H's ~49s warm-run speed jump comes primarily from `T4` hitting the read-only artifact cache (`artifact_hit=True`, `0ms`); because artifact cache invalidates automatically on file edits, this speedup applies to repeated analysis of unchanged code rather than post-edit re-reviews.
-- **`0.61s` Async Overhead vs Cold Jev Sync Ablation**: `EXP-002`'s `0.61s` (`wall - gen`) was measured in production `Engine` `async` lookahead mode (`38.02s` CPU classification hidden behind GPU generation). By contrast, `EXP-003` called Jev synchronously per task for strict ablation isolation; in the cleanest `H vs E` pair, cold delta is `+18.26s` (`+13.44s` sync wait + `+5.57s` upgrading `T3/T4` from `low` to `medium`).
-- **Early `EXP-001` Caveat**: The early `5.07x` output-per-cloud-token observation in `EXP-001` was measured under a `4096` cloud `max_tokens` cap (causing 8/13 cloud truncations); treat it as a capped-window observation rather than a universal multiplier, and refer to `EXP-003-DS` (`16384` cap, 18/18 both arms) for fair cloud cost comparisons.
+*Synapse itself is model-agnostic; fresh installs bind no models or external endpoints.*
+
+- **Local Worker (`neutrino-2`)**: Fermion Research's compressed 26.4B looped reasoning model (based on *Inkling-2-Mini* by Thinking Machines Lab, 4.80 GB sub-2-bit weights + **Fermion-KV** 4-bit multi-prefix Radix KV cache), run on Windows 11 · RTX 4060 Laptop GPU (8 GB VRAM) · 32-thread CPU · 31.8 GB RAM at `16K` context, `max_tokens=4096`.
+- **Local Classifier (`JevK5-4B`)**: `jevk5-4b-v0.3-q5_k_m` (Apache-2.0 open-weight System One model fine-tuned on **`Qwen3.5-4B`**, `Q5_K_M` GGUF, CPU `/v1/systemone`, single forward pass with calibrated choice probabilities).
+- **Cloud Control (`deepseek-flash`)**: Official DeepSeek API model ID for **`DeepSeek-V4.1-Flash`** (`DeepSeek-V4.1-Flash-1214`, `https://api.deepseek.com/v1`), pricing verified on 2026-12-29 (`$0.006/1M` peak cache hit, `$0.30/1M` miss, `$1.20/1M` output; 50% off-peak).
 
 </details>
 
-**Why it works**:
-1. **Atomic decomposition (`split`) drives correctness** — small scoped tasks stop hitting output-token truncation on 16K local models and cut reasoning-chain bloat on cloud models.
-2. **Layered prompt prefix + caching (`split × cache`) drives speed & stability** — byte-identical `system` prefixes turn repeated context into near-free KV / Context Cache hits.
-3. **Host-agent separation (`LOCAL_FIRST`) protects your frontier quota** — your main agent (Codex, Claude Code, Antigravity, etc.) focuses on blueprints, verification, and clustered escalations instead of grinding through repetitive edits.
+**Observed Mechanisms**:
+1. **Atomic decomposition (`split`) improves reliability on bounded outputs** — in `EXP-003`, splitting 3 modules into atomic contracts reduced 4096-token truncations from `26/29` to `0/48` on the 16K local model, and in `EXP-003-DS` cut cloud reasoning tokens by `26.1%`.
+2. **Layered prompt prefix + caching (`split × cache`) reduces redundant prefill and variance** — byte-identical `system` prefixes enable cross-task KV/Context Cache reuse (`72.0%` local, `81.37%` cloud) and remove dynamic-salt output drift.
+3. **Host-agent separation (`LOCAL_FIRST`) focuses frontier usage** — your main agent (Codex, Claude Code, Antigravity, etc.) handles blueprints, verification, and clustered escalations while bounded subtasks run on local or lower-cost workers.
 
 ---
 
@@ -117,7 +120,7 @@ python /path/to/synapse/synapse.py approve 12 -e "Verified against source and re
 
 ## Who Is Synapse For?
 
-- **Local-GPU Developers**: Offload well-scoped coding, bug-fixing, code reviews, and docs to 16K–32K local models without drowning in truncation or retry loops.
+- **Local-GPU Developers**: Offload well-scoped coding, bug-fixing, code reviews, and docs to 16K–32K local models with fewer output-truncation failures and blind retry loops.
 - **Frontier Agent Power Users**: Pair Codex / Claude Code / Antigravity as the architect + verifier while Synapse batches routine subtasks across a heterogeneous worker pool.
 - **LLM Systems Tinkerers & Researchers**: Run controlled, repeatable ablation benchmarks (`direct` / `rules` / `jev_only` / `sync` / `async`) with built-in telemetry and zero cloud lock-in.
 
