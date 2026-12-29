@@ -1,0 +1,14 @@
+{
+  "model": "replace-with-model-id",
+  "source": "Illustrative USD per 1M tokens. Replace with actual rates and source.",
+  "peak_usd_per_1m": {
+    "cache_hit": 0.1,
+    "cache_miss": 0.5,
+    "output": 2.0
+  },
+  "offpeak_usd_per_1m": {
+    "cache_hit": 0.1,
+    "cache_miss": 0.5,
+    "output": 2.0
+  }
+}

@@ -1,0 +1,40 @@
+# Synapse runtime data, SQLite databases, locks, and isolated worktrees
+.synapse/
+
+# Personal deployment configs, private collector server & local shortcuts (kept locally, not tracked)
+deploy/
+server_collector/
+test_collector_server.py
+启动 Synapse.cmd
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local secrets & environment files
+.env
+.env.*
+!.env.example
+
+# Temporary exports, databases, and logs
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.log
+synapse-alpha-*.zip
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
