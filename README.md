@@ -18,6 +18,19 @@
 
 ---
 
+## How Synapse handles a task
+
+The host agent breaks down the work and reviews the results. Synapse schedules tasks around dependencies and budgets. Workers draft code or documentation. Follow the center path for a typical run, the left branches for classification and cache reuse, and the right branches for recovery.
+
+![A seven-step Synapse workflow. Read-only cache hits skip generation but still need review. Failed tasks can be retried or escalated to the host.](docs/workflow.svg)
+
+> [!TIP]
+> **We strongly recommend adding a classifier**, especially if you describe tasks in natural language without setting `--kind`. In [EXP-002](docs/EXP_001_002_REPORT.md), Python rules correctly classified **2 of 10** tasks without obvious keywords. Adding JevK5 in async mode raised that to **9 of 10**. All 10 tasks passed final review in both runs.
+>
+> In **Models & API**, add a Jev or Chat endpoint and click **Set as classifier** (`设为决策`) to enable `async` mode. Synapse uses Python rules when no classifier is configured or the prediction times out.
+
+---
+
 ## Observed Results (Single-Machine Reproducible Benchmarks)
 
 All numbers below come directly from reproducible scripts in this repository on a single developer machine (no extrapolated or simulated metrics). Read the **Scope & Limitations** right beneath the table before generalizing to other models or workloads.
