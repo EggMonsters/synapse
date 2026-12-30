@@ -1,0 +1,51 @@
+id,family,kind,cue,modules,prompt,oracle,v0,v1
+C01,F01,code,explicit,2,实现任务名解析和分组计数。冒号前后去空格并按首个冒号分隔。组名忽略大小写。无效行单独计数。,空组或空名称无效且不入组。组名小写。名称中的冒号保留。总数守恒。,,
+C02,F02,code,implicit,2,给排班工具加一个空档查询入口。将同一天的占用区间裁到营业时间内并返回剩余半开区间。,输入无序且不可变。重叠或相邻占用不能产生假空档。覆盖全天返回空列表。反向区间拒绝。,,
+C03,F03,code,explicit,2,实现以毫秒为单位的滑动窗口计数器和命令行输入。时间戳允许相等且必须单调。窗口左开右闭。,边界恰好过期。重复时间戳按事件计。倒序与非正窗口抛错且不改变已有状态。,,
+C04,F04,code,implicit,3,把库存事件按商品汇成日报。事件编号全局去重。负库存事件拒绝但仍占用编号。结果按商品排序。,首次同号事件生效。余额不可为负。拒绝原因可追溯。空输入及跨商品重复编号覆盖。,,
+C05,F05,code,explicit,3,实现 JSON 配置的三层合并。按默认值、项目、命令行顺序递归覆盖。数组整体替换。显式 null 删除键。,假值与缺失区分。嵌套键覆盖不丢兄弟键。合并结果与输入深层互不影响。删不存在键无副作用。,,
+C06,F06,code,implicit,3,给消息总线增加按主题订阅、退订和广播能力。按订阅顺序通知。回调中的增删从下一次广播生效。,重复订阅幂等。自退订不漏下一项。异常记录后继续。不同主题隔离。,,
+C07,F07,code,explicit,3,实现导出器。按表头顺序生成 CSV 并用 UTF-8 写入目标文件。缺失字段写空串。额外字段使整次导出失败。,引号换行逗号可往返。数字零保留。无数据仍有表头。失败不覆盖原文件。,,
+C08,F08,code,implicit,5,让作业队列支持优先级入队、取消、取出和快照恢复。高优先级先出。同级按入队先后。活动编号不可重复。,取消后允许重入。空队列可保存。恢复后同级顺序和去重约束保持。损坏快照不改变状态。,,
+C09,F09,code,explicit,5,实现增量文件清单工具。扫描普通文件、记录相对路径与内容摘要、比较快照并生成三类排序报告。跳过符号链接。,同大小内容变化可见。路径改名记删除与新增。输出清单排除自身。稳定排序。空目录无差异。,,
+C10,F10,code,implicit,5,从多渠道事件生成按 UTC 日期的访问日报。解析带偏移时间、过滤非法记录、合并跨源重复编号、聚合后输出 JSON。,跨日归属正确。以首个合法编号为准。无时区时间拒绝。非法计数和唯一访客数分开。重跑输出一致。,,
+C11,F11,fix,implicit,2,缓存读过的项仍会被下一次写入挤掉。容量为零时还会崩溃。请让缓存和外部接口恢复约定行为。,读取和更新均刷新最近使用顺序。零容量永不存储。负容量拒绝。不混淆 None 与未命中。,,
+C12,F12,fix,explicit,2,修复文本导入器在分块边界多算空行和中文乱码的问题。保留物理行号并允许末行没有换行符。,逐字节喂入与整包一致。跨块 CRLF 只算一次。非法 UTF-8 明确失败。空输入无记录。,,
+C13,F13,fix,implicit,2,分页接口在分数相同时翻页会漏记录。把排序和游标逻辑改到每个条目恰好出现一次。,分数降序且编号升序。游标包含双键。尾页无下页。非法游标拒绝。输入不被改写。,,
+C14,F14,fix,explicit,3,修复取消后后台仍等待和重试的问题。同步更新调度记录与最终回执。,取消后无多余 sleep 或回调。不可重试错误立即结束。最后一次失败不再等待。尝试次数准确。,,
+C15,F15,fix,implicit,3,过期记录在重启后又回来了。让内存查询、落盘和恢复使用相同的绝对到期时间。允许注入时钟。,等于到期时刻即失效。永久记录保留。零寿命不复活。恢复不延长寿命。无需真实等待。,,
+C16,F16,fix,explicit,3,修复汇总命令在管道输入和文件输入下输出不一致的问题。两种来源共享同一校验与渲染流程。,相同文本同输出且末尾恰一换行。错误只写 stderr 并退出 2。空输入有效。中文不转义。,,
+C17,F17,fix,implicit,3,目录树改父节点后旧路径仍出现在搜索结果里。让移动、路径缓存和查找保持一致。,移动后整棵子树路径更新。旧路径失效。同名冲突与成环拒绝并保持原树。兄弟路径不变。,,
+C18,F18,fix,explicit,5,修复构建图的增量执行。叶子输入变动时漏跑部分依赖者。失败后仍发布了新快照。,只重建变化节点及传递下游。菱形依赖只执行一次。无变化零执行。环拒绝。失败不发布。,,
+C19,F19,fix,implicit,5,批量导入中断后续跑会重复计数。把读取、校验、写入、检查点和汇总改成可安全重入的流程。,注入批内故障后恢复结果与一次完成一致。检查点不越过未提交数据。坏行只记一次。重复启动幂等。,,
+C20,F20,fix,explicit,5,修复多来源配置订阅在校验失败时发布半成品的问题。要求解析、校验、快照、通知和回滚保持原子可见性。,失败不改版本且不通知。成功只加一版。订阅者异常不影响其他订阅者。旧快照不可变。重复配置不通知。,,
+R01,F01,review,explicit,0,审查分隔规则。约定仅按首个冒号切分。指出传入 a:b:c 的结果、是否合规及依据。,分段数量和具体内容均正确。V0 不合规。V1 合规。,def split(s): return s.split(':'),"def split(s): return s.split(':', 1)"
+R02,F02,docs,implicit,0,给使用者写两句操作提示。写明时段结束那一刻还能不能进入。用结束时间 17 和当前时间 17 举例。,V0 可以。V1 不可以。写清边界。,"def open_at(t, end): return t <= end","def open_at(t, end): return t < end"
+R03,F03,review,implicit,0,窗口左边界要求排除。只指出时间恰好为 10 且左界为 10 时的行为和是否违反要求。无需改动。,V0 包含且违规。V1 排除且合规。,"def keep(t, left): return t >= left","def keep(t, left): return t > left"
+R04,F04,docs,explicit,0,给库存接口写简短文档。写出库存为 2 时申请扣减 3 的返回值和限制。,V0 返回 -1。V1 返回 0。不得声称抛错。,"def remaining(n, qty): return n - qty","def remaining(n, qty): return max(0, n - qty)"
+R05,F05,review,explicit,0,审查默认值处理。调用方传入 0 就应保留 0。举反例或判断当前实现满足要求。,V0 返回 3 违规。V1 返回 0 合规。,def limit(x): return x or 3,def limit(x): return 3 if x is None else x
+R06,F06,docs,implicit,0,给订阅者写一则简短指引。订阅顺序为甲乙时按什么顺序通知。列出返回序列。,V0 甲乙。V1 乙甲。不可声称随机。,def order(xs): return list(xs),def order(xs): return list(reversed(xs))
+R07,F07,review,implicit,0,导出约定要求数字零保留。只判断传入 0 后实际写出的字段及其与约定的差异。,V0 空字符串违规。V1 字符串 0 合规。,def field(x): return str(x or ''),def field(x): return '' if x is None else str(x)
+R08,F08,docs,explicit,0,给调度员写说明。优先级分别为 2 和 5 时会选择多少。写出规则。,V0 选 2 最小。V1 选 5 最大。,def choose(ps): return min(ps),def choose(ps): return max(ps)
+R09,F09,review,explicit,0,审查清单排序。约定按字典序升序。若输入为 b 再 a 请列出实际顺序和结论。,V0 保序为 b a 违规。V1 为 a b 合规。,def listing(xs): return list(xs),def listing(xs): return sorted(xs)
+R10,F10,docs,implicit,0,给运营写两句使用指引。重复访客编号为甲甲乙时接口返回多少。解释计数口径。,V0 3 次访问。V1 2 位去重访客。,def count(ids): return len(ids),def count(ids): return len(set(ids))
+R11,F11,review,implicit,0,容量为 0 必须允许但不能允许负数。只判断函数在 0 与 -1 上的行为是否符合约定。,V0 两者都拒绝且不合规。V1 仅拒绝负数且合规。,def valid(n): return n > 0,def valid(n): return n >= 0
+R12,F12,docs,explicit,0,给导入工具写文档。物理行编号从几开始。第二行的编号是多少。,V0 从 0 开始且第二行为 1。V1 从 1 开始且第二行为 2。,def rows(xs): return enumerate(xs),"def rows(xs): return enumerate(xs, 1)"
+R13,F13,review,explicit,0,审查翻页条件。约定游标 5 不能在后续页重复。请判断编号为 5 时的实际行为及风险。,V0 重复且违规。V1 排除且合规。,"def after(n, cursor): return n >= cursor","def after(n, cursor): return n > cursor"
+R14,F14,docs,implicit,0,给值班同事写一条操作提示。已取消但还有一次机会时是否会再试。写明理由。,V0 继续。V1 不再试。指出取消参数是否生效。,"def again(left, cancelled): return left > 0","def again(left, cancelled): return left > 0 and not cancelled"
+R15,F15,review,implicit,0,到期时刻必须立即失效。只核对当前时间和到期时间都为 100 时的结果及合规性。,V0 未失效且违规。V1 已失效且合规。,"def expired(t, end): return t > end","def expired(t, end): return t >= end"
+R16,F16,docs,explicit,0,给脚本调用者写一段说明。读取出错时退出码是多少。成功时是多少。,V0 失败 1。V1 失败 2。成功均为 0。,def exit_code(ok): return 0 if ok else 1,def exit_code(ok): return 0 if ok else 2
+R17,F17,review,explicit,0,审查路径匹配。根路径为 /a 时 /ab 不属于该目录。判断返回值及是否合规。,V0 返回真且违规。V1 返回假且此例合规。,"def child(p, root): return p.startswith(root)","def child(p, root): return p.startswith(root + '/')"
+R18,F18,docs,implicit,0,给构建人员写一段用法。上游依赖有变化但自身没变时会不会重建。给出判断条件。,V0 不会。V1 会。说明是否检查上游。,"def rebuild(own, upstream): return own","def rebuild(own, upstream): return own or upstream"
+R19,F19,review,implicit,0,已提交到第 8 条。约定恢复时不得再次处理第 8 条。只判断实际起点和是否符合约定。,V0 从 8 开始违规。V1 从 9 开始合规。,def resume(last): return last,def resume(last): return last + 1
+R20,F20,docs,explicit,0,为配置订阅者写一条说明。校验失败且当前版本为 7 时新版本是多少。解释原因。,V0 为 8。V1 为 7。写清是否无条件递增。,"def version(n, valid): return n + 1","def version(n, valid): return n + int(valid)"
+L01,F01,plan,explicit,0,规划从单一分隔符切换到兼容多种分隔符的步骤。只列阶段、依赖和回退条件。,兼容旧数据。灰度。回退。验收。,,
+L02,F03,plan,implicit,0,要把内存计数扩展到多进程。请按先后排列交付里程碑并给出每步完成标准。不需要代码。,状态共享。一致性。迁移。回退。,,
+L03,F05,plan,explicit,0,制定旧配置迁移至分层配置的计划。按依赖列出交付物和回滚检查点。,双读比对。冲突处理。切换。回退。,,
+L04,F07,plan,implicit,0,下周上线大文件流式导出。请划出可分别验收的阶段、依赖和中止条件。只列步骤。,兼容。内存预算。异常清理。发布门槛。,,
+L05,F09,plan,explicit,0,规划将单目录清单升级为增量扫描服务的里程碑和验收顺序。,首次基线。增量。对账。回滚。,,
+L06,F11,plan,implicit,0,准备把单进程缓存迁往共享缓存。只列按依赖排序的交付阶段和每阶段的退出条件。,键兼容。双读。灰度。回退。,,
+L07,F13,plan,explicit,0,为页码接口迁移到游标接口制定计划。要保留旧客户端。列出阶段和验收点。,兼容窗口。双轨比对。切换。回退。,,
+L08,F15,plan,implicit,0,我们要统一存量记录的到期时间语义。请排出先后里程碑、依赖和每步验证方式。不写代码。,时间口径。存量迁移。对账。异常恢复。,,
+L09,F17,plan,explicit,0,规划目录索引重建期间无停机切换的阶段和失败回退点。,并行建索引。追增量。核对。切换与回退。,,
+L10,F19,plan,implicit,0,准备让旧版批处理支持断点续跑。只列分阶段交付顺序、前置条件和通过标准。,幂等。持久化。故障注入。兼容回退。,,

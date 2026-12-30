@@ -1,0 +1,58 @@
+{
+  "id": "C10",
+  "family": "F10",
+  "kind": "code",
+  "cue": "implicit",
+  "module_count": 5,
+  "package": "c10_visit_report",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c10_visit_report/models.py",
+      "depends_on": [],
+      "summary": "Immutable data models for normalized VisitEvent, DailySummary, and VisitReport."
+    },
+    {
+      "ref": "M2",
+      "file": "c10_visit_report/parser.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Timezone-aware ISO-8601 UTC timestamp parser and raw event record validator."
+    },
+    {
+      "ref": "M3",
+      "file": "c10_visit_report/dedup.py",
+      "depends_on": [
+        "M1",
+        "M2"
+      ],
+      "summary": "Multi-channel ingestion pipeline that filters invalid records and deduplicates valid events globally by first valid event_id."
+    },
+    {
+      "ref": "M4",
+      "file": "c10_visit_report/aggregator.py",
+      "depends_on": [
+        "M1",
+        "M3"
+      ],
+      "summary": "UTC-date aggregator computing daily total visits, unique visitor counts, and per-channel breakdowns."
+    },
+    {
+      "ref": "M5",
+      "file": "c10_visit_report/reporter.py",
+      "depends_on": [
+        "M1",
+        "M3",
+        "M4"
+      ],
+      "summary": "Deterministic JSON report renderer and end-to-end build_visit_report_json entrypoint."
+    }
+  ],
+  "prompt": "从多渠道事件生成按 UTC 日期的访问日报。解析带偏移时间、过滤非法记录、合并跨源重复编号、聚合后输出 JSON。",
+  "public_contract": "Package `c10_visit_report` builds deterministic UTC-date daily visit reports in JSON from multi-channel event streams.\n\n1. `c10_visit_report.models`:\n   - `VisitEvent(event_id: str, visitor_id: str, channel: str, utc_timestamp: datetime, utc_date: str)` (frozen dataclass).\n   - `DailySummary(date: str, total_visits: int, unique_visitors: int, by_channel: dict[str, int])` (frozen dataclass).\n   - `VisitReport(days: tuple[DailySummary, ...], total_valid: int, invalid_count: int, duplicate_count: int)` (frozen dataclass).\n\n2. `c10_visit_report.parser`:\n   - `parse_utc_timestamp(value: Any) -> datetime`: parses an ISO-8601 timestamp string containing an explicit timezone offset or `Z` suffix and converts it to `datetime.timezone.utc`. Rejects non-strings, malformed strings, and naive timestamps without timezone information by raising `ValueError`.\n   - `parse_raw_event(raw: Any, default_channel: str | None = None) -> VisitEvent`: validates `raw` is a Mapping with non-empty string `event_id`, non-empty string `visitor_id`, non-empty string `channel` (falling back to `default_channel` when omitted or None), and a timezone-aware `timestamp`. Derives `utc_date` as `YYYY-MM-DD` from the UTC-converted timestamp. Raises `ValueError` on any invalid record.\n\n3. `c10_visit_report.dedup`:\n   - `IngestResult(events: tuple[VisitEvent, ...], invalid_count: int, duplicate_count: int)` (frozen dataclass).\n   - `ingest_sources(sources: Mapping[str, Iterable[Any]] | Sequence[tuple[str, Iterable[Any]]]) -> IngestResult`: iterates source channels in given order, parsing each record with `default_channel=source_name`. Invalid records increment `invalid_count` and do NOT claim their `event_id`. Valid records whose `event_id` has already been accepted across any source increment `duplicate_count` and are skipped; the first valid event for each `event_id` is retained.\n\n4. `c10_visit_report.aggregator`:\n   - `aggregate_report(ingest: IngestResult) -> VisitReport`: groups accepted events by `utc_date` in ascending `YYYY-MM-DD` order, computing `total_visits`, distinct `unique_visitors`, and sorted `by_channel` counts per day while carrying forward `total_valid`, `invalid_count`, and `duplicate_count` separately.\n\n5. `c10_visit_report.reporter`:\n   - `report_to_dict(report: VisitReport) -> dict[str, Any]`: returns a JSON-serializable dict with keys `\"days\"`, `\"total_valid\"`, `\"invalid_count\"`, and `\"duplicate_count\"`.\n   - `render_report_json(report: VisitReport) -> str`: serializes `report_to_dict(report)` deterministically with `json.dumps(..., ensure_ascii=False, indent=2, sort_keys=True) + \"\\n\"`.\n   - `build_visit_report_json(sources: Mapping[str, Iterable[Any]] | Sequence[tuple[str, Iterable[Any]]]) -> str`: executes `ingest_sources` -> `aggregate_report` -> `render_report_json`.\n\nTop-level `c10_visit_report` re-exports `VisitEvent`, `DailySummary`, `VisitReport`, `parse_utc_timestamp`, `parse_raw_event`, `IngestResult`, `ingest_sources`, `aggregate_report`, `report_to_dict`, `render_report_json`, and `build_visit_report_json`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

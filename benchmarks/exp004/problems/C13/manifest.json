@@ -1,0 +1,30 @@
+{
+  "id": "C13",
+  "family": "F13",
+  "kind": "fix",
+  "cue": "implicit",
+  "module_count": 2,
+  "package": "c13_cursor_paging",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c13_cursor_paging/cursor.py",
+      "depends_on": [],
+      "summary": "Dual-key cursor encoding, decoding, and strict token validation."
+    },
+    {
+      "ref": "M2",
+      "file": "c13_cursor_paging/paginator.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Deterministic non-mutating cursor pagination over scored items."
+    }
+  ],
+  "prompt": "分页接口在分数相同时翻页会漏记录。把排序和游标逻辑改到每个条目恰好出现一次。",
+  "public_contract": "Package `c13_cursor_paging` provides two modules:\n\n1. `c13_cursor_paging.cursor`:\n   - `InvalidCursorError(ValueError)`: exception raised when a cursor token cannot be decoded or fails validation.\n   - `Cursor`: frozen dataclass with fields `score: int | float` and `item_id: str`.\n   - `encode_cursor(score: int | float, item_id: str) -> str`: validates that `score` is a finite `int` or `float` (not `bool`) and `item_id` is a `str` (raising `ValueError`/`TypeError` otherwise), and encodes both keys into an opaque URL-safe ASCII token string.\n   - `decode_cursor(token: str) -> Cursor`: strictly validates and decodes a token produced by `encode_cursor`, returning `Cursor(score=..., item_id=...)`. Rejects non-string, empty, malformed, truncated, or schema-invalid tokens (including missing keys, non-string `item_id`, non-finite or non-numeric `score`, or `bool` `score`) by raising `InvalidCursorError`.\n\n2. `c13_cursor_paging.paginator`:\n   - `ScoredItem`: frozen dataclass with fields `item_id: str`, `score: int | float`, and `payload: Any = None`.\n   - `PageResult`: frozen dataclass with fields `items: list[ScoredItem]`, `next_cursor: str | None`, and `has_more: bool`.\n   - `paginate(items: Sequence[ScoredItem], limit: int, cursor: str | None = None) -> PageResult`: validates `limit` is a positive `int` (not `bool`, raising `TypeError` or `ValueError` otherwise). Without mutating the caller's `items` sequence, orders records deterministically by descending `score` and ascending `item_id` for ties. When `cursor` is provided, decodes it (raising `InvalidCursorError` on invalid input) and yields only records strictly after `(cursor.score, cursor.item_id)` in that order. Returns up to `limit` items, setting `has_more=True` and `next_cursor` to the dual-key cursor of the page's final item only when additional records remain after the page; otherwise `has_more=False` and `next_cursor=None`.\n\nPackage `__init__.py` re-exports `Cursor`, `InvalidCursorError`, `PageResult`, `ScoredItem`, `decode_cursor`, `encode_cursor`, and `paginate`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

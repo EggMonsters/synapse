@@ -1,0 +1,30 @@
+{
+  "id": "C01",
+  "family": "F01",
+  "kind": "code",
+  "cue": "explicit",
+  "module_count": 2,
+  "package": "c01_task_counter",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c01_task_counter/parser.py",
+      "depends_on": [],
+      "summary": "Parse raw task lines into normalized lowercase group and trimmed task name pairs."
+    },
+    {
+      "ref": "M2",
+      "file": "c01_task_counter/counter.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Aggregate parsed tasks into group counts, invalid line counts, and total line counts."
+    }
+  ],
+  "prompt": "实现任务名解析和分组计数。冒号前后去空格并按首个冒号分隔。组名忽略大小写。无效行单独计数。",
+  "public_contract": "Package `c01_task_counter` provides two modules:\n\n1. `c01_task_counter.parser`:\n   - `ParsedTask`: frozen dataclass with fields `group: str` and `name: str`.\n   - `parse_task_line(line: str) -> ParsedTask | None`: validates that `line` is a `str` (raising `TypeError` otherwise), splits on the first `:` only, trims leading/trailing whitespace from both sides of that colon, and lowercases the group segment. Returns `None` if there is no `:`, or if either the trimmed group or trimmed task name is empty. Any additional `:` characters after the first remain part of `name`.\n\n2. `c01_task_counter.counter`:\n   - `TaskCountReport`: frozen dataclass with fields `counts: dict[str, int]`, `invalid_count: int`, and `total_count: int`.\n   - `count_tasks(lines: Iterable[str]) -> TaskCountReport`: rejects bare `str` or `bytes` passed directly as `lines` with `TypeError`. Parses each element via `parse_task_line`, tallies valid items by lowercase group name (sorted by group key, containing only groups with count >= 1), tallies invalid items in `invalid_count`, and sets `total_count` to the total number of input items such that `sum(counts.values()) + invalid_count == total_count`.\n   - `count_tasks_from_text(text: str) -> TaskCountReport`: validates `text` is a `str` (raising `TypeError` otherwise). Returns an empty report (`counts={}`, `invalid_count=0`, `total_count=0`) when `text == \"\"`; otherwise splits lines with `str.splitlines()` and delegates to `count_tasks`.\n\nPackage `__init__.py` re-exports `ParsedTask`, `TaskCountReport`, `count_tasks`, `count_tasks_from_text`, and `parse_task_line`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

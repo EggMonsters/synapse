@@ -1,0 +1,39 @@
+{
+  "id": "C14",
+  "family": "F14",
+  "kind": "fix",
+  "cue": "explicit",
+  "module_count": 3,
+  "package": "c14_cancellable_retry",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c14_cancellable_retry/token.py",
+      "depends_on": [],
+      "summary": "Cooperative cancellation token supporting idempotent cancellation and cancellable waiting."
+    },
+    {
+      "ref": "M2",
+      "file": "c14_cancellable_retry/policy.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Retry policy, backoff calculation, and execution/schedule record data models."
+    },
+    {
+      "ref": "M3",
+      "file": "c14_cancellable_retry/runner.py",
+      "depends_on": [
+        "M1",
+        "M2"
+      ],
+      "summary": "Cancellable retry runner keeping schedule records synchronized with final execution receipts."
+    }
+  ],
+  "prompt": "修复取消后后台仍等待和重试的问题。同步更新调度记录与最终回执。",
+  "public_contract": "Package `c14_cancellable_retry` provides three modules:\n\n1. `c14_cancellable_retry.token`:\n   - `CancellationToken()`:\n     - `cancelled` property -> `bool`: whether cancellation has been requested.\n     - `reason` property -> `str | None`: reason supplied by the first `cancel(...)` call, or `None` if not cancelled.\n     - `cancel(reason: str = \"cancelled\") -> bool`: marks the token cancelled and returns `True` on the first call; subsequent calls are no-ops keeping the first reason and returning `False`.\n     - `wait(timeout: float, sleeper: Callable[[float], None] | None = None) -> bool`: returns `True` immediately without invoking `sleeper` or waiting when already cancelled. Otherwise, if `timeout <= 0`, returns `self.cancelled`. If `sleeper` is provided, invokes `sleeper(timeout)` and returns `self.cancelled`; otherwise waits on an internal event up to `timeout` seconds and returns `self.cancelled`.\n\n2. `c14_cancellable_retry.policy`:\n   - `RetryPolicy(max_attempts: int = 3, base_delay: float = 0.1, backoff_factor: float = 2.0, retryable_exceptions: tuple[type[BaseException], ...] = (RuntimeError, TimeoutError, ConnectionError))`:\n     - Validates `max_attempts >= 1` (`int`, not `bool`), `base_delay >= 0`, `backoff_factor >= 1.0`.\n     - `is_retryable(exc: BaseException) -> bool`: returns `True` only when `exc` is an instance of `retryable_exceptions`.\n     - `delay_for_attempt(attempt: int) -> float`: returns `base_delay * (backoff_factor ** (attempt - 1))` for `attempt >= 1`.\n     - `should_retry(attempt: int, exc: BaseException, token: CancellationToken | None = None) -> bool`: returns `False` if `token` is cancelled, if `attempt >= max_attempts`, or if `exc` is not retryable; otherwise `True`.\n   - `AttemptRecord`: frozen dataclass with fields `attempt: int`, `status: str` (`\"succeeded\"`, `\"failed\"`, or `\"cancelled\"`), `error: str | None = None`.\n   - `ScheduleRecord`: dataclass with fields `job_id: str`, `status: str`, `attempts: int`, `error: str | None = None`, `cancel_reason: str | None = None`, `attempt_records: list[AttemptRecord]`.\n   - `ExecutionReceipt`: frozen dataclass with fields `job_id: str`, `status: str` (`\"succeeded\"`, `\"failed\"`, or `\"cancelled\"`), `attempts: int`, `result: Any = None`, `error: str | None = None`, `cancel_reason: str | None = None`, `attempt_records: tuple[AttemptRecord, ...] = ()`.\n\n3. `c14_cancellable_retry.runner`:\n   - `RetryRunner(policy: RetryPolicy, sleeper: Callable[[float], None] | None = None, on_retry: Callable[[int, BaseException, float], None] | None = None)`:\n     - `run(job_id: str, task: Callable[[int], Any], token: CancellationToken | None = None) -> ExecutionReceipt`: executes `task(attempt)` starting at `attempt=1` up to `policy.max_attempts`. Checks cancellation before each attempt, after each attempt, before invoking `on_retry`, before waiting, and after waiting. Never invokes `sleeper`, `on_retry`, or further attempts once cancelled, when an error is non-retryable, or after the final attempt fails. Keeps `ScheduleRecord` in `runner.get_record(job_id)` / `runner.records` synchronized with the returned `ExecutionReceipt` (`status`, `attempts`, `error`, `cancel_reason`, `attempt_records`).\n     - `get_record(job_id: str) -> ScheduleRecord | None` and `records` property -> `dict[str, ScheduleRecord]`.\n\nPackage `__init__.py` re-exports `AttemptRecord`, `CancellationToken`, `ExecutionReceipt`, `RetryPolicy`, `RetryRunner`, and `ScheduleRecord`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

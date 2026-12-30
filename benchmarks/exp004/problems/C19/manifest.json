@@ -1,0 +1,57 @@
+{
+  "id": "C19",
+  "family": "F19",
+  "kind": "fix",
+  "cue": "implicit",
+  "module_count": 5,
+  "package": "c19_batch_import",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c19_batch_import/reader.py",
+      "depends_on": [],
+      "summary": "Batch file reader producing 1-based line-numbered chunks from UTF-8 input."
+    },
+    {
+      "ref": "M2",
+      "file": "c19_batch_import/validator.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Row validator separating valid record_id,category,amount rows from invalid lines."
+    },
+    {
+      "ref": "M3",
+      "file": "c19_batch_import/sink.py",
+      "depends_on": [
+        "M2"
+      ],
+      "summary": "Persistent import sink with atomic batch staging, deduplication, and injectable failure hooks."
+    },
+    {
+      "ref": "M4",
+      "file": "c19_batch_import/checkpoint.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Persistent checkpoint store tracking the highest committed line number and completion flag."
+    },
+    {
+      "ref": "M5",
+      "file": "c19_batch_import/pipeline.py",
+      "depends_on": [
+        "M1",
+        "M2",
+        "M3",
+        "M4"
+      ],
+      "summary": "Re-entrant batch import pipeline coordinating reading, validation, sink commit, checkpointing, and summary."
+    }
+  ],
+  "prompt": "批量导入中断后续跑会重复计数。把读取、校验、写入、检查点和汇总改成可安全重入的流程。",
+  "public_contract": "Package `c19_batch_import` implements a resumable, re-entrant batch importer for line-oriented `record_id,category,amount` UTF-8 files.\n\nModules & Public APIs:\n1. `c19_batch_import.reader`:\n   - `RawLine(line_no: int, text: str)`: 1-based line number and stripped line text.\n   - `BatchReader(source_path: str | Path, batch_size: int = 100)`: validates `batch_size >= 1`; `iter_batches(start_line: int = 1) -> Iterator[list[RawLine]]` yields consecutive batches starting at 1-based `start_line`.\n\n2. `c19_batch_import.validator`:\n   - `ValidRecord(line_no: int, record_id: str, category: str, amount: int)` and `InvalidLine(line_no: int, raw_text: str, reason: str)`.\n   - `RecordValidator`: `validate_line(raw: RawLine) -> ValidRecord | InvalidLine` and `validate_batch(lines: list[RawLine]) -> tuple[list[ValidRecord], list[InvalidLine]]`. Valid lines have 3 comma-separated fields with non-empty `record_id`, non-empty `category`, and non-negative integer `amount`.\n\n3. `c19_batch_import.sink`:\n   - `SinkWriteError(RuntimeError)`.\n   - `ImportSink(state_path: str | Path, fail_on_record_id: str | None = None, fail_on_commit: bool = False)`: persists committed valid records and invalid lines as UTF-8 JSON.\n   - Methods: `write_batch(valid_records, invalid_lines) -> None`, `flush() -> None`, `load_records() -> list[ValidRecord]`, `load_invalid_lines() -> list[InvalidLine]`, `max_committed_line() -> int`.\n   - Batch persistence must be atomic and idempotent by `line_no` (no partial batch writes committed on mid-batch failure, and re-applying an already committed batch produces no duplicate valid records or duplicate invalid lines).\n\n4. `c19_batch_import.checkpoint`:\n   - `Checkpoint(last_committed_line: int = 0, completed: bool = False)`.\n   - `CheckpointStore(path: str | Path)`: `load() -> Checkpoint` and `save(checkpoint: Checkpoint) -> None` (atomic write).\n\n5. `c19_batch_import.pipeline`:\n   - `ImportSummary(imported_count: int, invalid_count: int, total_amount: int, by_category: dict[str, int], last_committed_line: int, completed: bool)`.\n   - `ImportPipeline(reader, validator, sink, checkpoint_store)`: `run() -> ImportSummary` and `summary() -> ImportSummary`.\n   - Resumes cleanly from `last_committed_line + 1`, advances checkpoints strictly after sink commit succeeds, never double-counts valid records or invalid lines on crash recovery, and is idempotent when invoked again after completion.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

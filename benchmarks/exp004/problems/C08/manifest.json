@@ -1,0 +1,59 @@
+{
+  "id": "C08",
+  "family": "F08",
+  "kind": "code",
+  "cue": "implicit",
+  "module_count": 5,
+  "package": "c08_job_queue",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c08_job_queue/models.py",
+      "depends_on": [],
+      "summary": "Core data models (Job, QueueEntry), queue exception hierarchy, and strict job_id/priority validators."
+    },
+    {
+      "ref": "M2",
+      "file": "c08_job_queue/ordering.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Priority-descending and FIFO-sequence-ascending ordering keys and entry sorting utilities."
+    },
+    {
+      "ref": "M3",
+      "file": "c08_job_queue/storage.py",
+      "depends_on": [
+        "M1",
+        "M2"
+      ],
+      "summary": "Heap-backed PriorityStorage maintaining active job uniqueness, lazy cancellation, sequence tracking, and atomic state replacement."
+    },
+    {
+      "ref": "M4",
+      "file": "c08_job_queue/snapshot.py",
+      "depends_on": [
+        "M1",
+        "M2"
+      ],
+      "summary": "JSON snapshot serializer and strict validator preserving sequence ordering and uniqueness invariants."
+    },
+    {
+      "ref": "M5",
+      "file": "c08_job_queue/queue.py",
+      "depends_on": [
+        "M1",
+        "M2",
+        "M3",
+        "M4"
+      ],
+      "summary": "PriorityJobQueue public facade exposing enqueue, cancel, dequeue, peek, listing, and atomic snapshot save/load."
+    }
+  ],
+  "prompt": "让作业队列支持优先级入队、取消、取出和快照恢复。高优先级先出。同级按入队先后。活动编号不可重复。",
+  "public_contract": "Package `c08_job_queue` implements a priority job queue with cancellation and JSON snapshot save/restore.\n\n1. `c08_job_queue.models`:\n   - `QueueError(ValueError)`, `DuplicateJobError(QueueError)`, `SnapshotError(QueueError)`.\n   - `Job(job_id: str, priority: int, payload: Any = None)` (frozen dataclass).\n   - `QueueEntry(job: Job, seq: int)` (frozen dataclass).\n   - `validate_job_id(job_id: Any) -> str`: raises `QueueError` unless `job_id` is a non-empty, non-whitespace `str`; returns stripped `job_id`.\n   - `validate_priority(priority: Any) -> int`: raises `QueueError` if `priority` is a `bool` or not an `int`; returns `priority` (negative, zero, and positive integers are valid).\n\n2. `c08_job_queue.ordering`:\n   - `heap_key(entry: QueueEntry) -> tuple[int, int]`: returns `(-entry.job.priority, entry.seq)` so higher priority sorts first and equal priorities preserve FIFO insertion order.\n   - `sort_entries(entries: Iterable[QueueEntry]) -> list[QueueEntry]`: returns a new list sorted by `heap_key`.\n\n3. `c08_job_queue.storage`:\n   - `PriorityStorage`: maintains active entries, monotonic `next_seq`, heap ordering, lazy cancellation, and `replace_state(entries: list[QueueEntry], next_seq: int) -> None`.\n\n4. `c08_job_queue.snapshot`:\n   - `SNAPSHOT_VERSION = 1`.\n   - `serialize_snapshot(entries: Sequence[QueueEntry], next_seq: int) -> str`: encodes version, `next_seq`, and entries in canonical dequeue order as JSON (works for empty queues; raises `SnapshotError` if payload is not JSON-serializable).\n   - `deserialize_snapshot(raw: str) -> tuple[list[QueueEntry], int]`: strictly validates JSON structure, version, non-negative integer `next_seq` (excluding `bool`), entry schema (`job_id`, `priority`, `payload`, `seq`), unique `job_id`s, unique `seq`s, and `0 <= seq < next_seq`; raises `SnapshotError` on any violation.\n\n5. `c08_job_queue.queue`:\n   - `PriorityJobQueue`:\n     - `enqueue(job_id: str, priority: int, payload: Any = None) -> Job`: validates inputs; raises `DuplicateJobError` if `job_id` is currently active. Previously cancelled or dequeued `job_id`s may be enqueued again.\n     - `cancel(job_id: str) -> bool`: validates `job_id`; removes it from active jobs if present and returns True, else False.\n     - `dequeue() -> Job | None`: removes and returns the highest-priority active job (FIFO on ties), or None if empty.\n     - `peek() -> Job | None`: returns the next job to be dequeued without removing it, or None if empty.\n     - `is_active(job_id: str) -> bool`: returns whether `job_id` is currently queued.\n     - `list_jobs() -> list[Job]`: returns active jobs in dequeue order without mutating state.\n     - `__len__() -> int`: returns active job count.\n     - `save_snapshot() -> str`: returns a JSON snapshot string of the current queue.\n     - `load_snapshot(raw: str) -> None`: validates the snapshot completely before atomically replacing queue state; if `raw` is invalid, raises `SnapshotError` and leaves existing queue state unmodified.\n\nTop-level `c08_job_queue` re-exports `QueueError`, `DuplicateJobError`, `SnapshotError`, `Job`, `QueueEntry`, `PriorityJobQueue`, `serialize_snapshot`, and `deserialize_snapshot`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

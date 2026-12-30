@@ -1,0 +1,30 @@
+{
+  "id": "C03",
+  "family": "F03",
+  "kind": "code",
+  "cue": "explicit",
+  "module_count": 2,
+  "package": "c03_sliding_window",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c03_sliding_window/counter.py",
+      "depends_on": [],
+      "summary": "Monotonic millisecond sliding-window counter with left-open, right-closed (t - window, t] bounds."
+    },
+    {
+      "ref": "M2",
+      "file": "c03_sliding_window/cli.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Command-line entrypoint reading millisecond timestamps from stdin and printing window counts."
+    }
+  ],
+  "prompt": "实现以毫秒为单位的滑动窗口计数器和命令行输入。时间戳允许相等且必须单调。窗口左开右闭。",
+  "public_contract": "Package `c03_sliding_window` provides two modules:\n\n1. `c03_sliding_window.counter`:\n   - `SlidingWindowCounter(window_ms: int)`: validates that `window_ms` is an `int` (rejecting `bool` with `TypeError`) and strictly positive (`window_ms > 0`, else `ValueError`).\n   - Properties:\n     - `window_ms -> int`: configured positive window length in milliseconds.\n     - `last_timestamp_ms -> int | None`: timestamp of the most recently recorded event, or `None` if no event has been recorded yet.\n   - `record(timestamp_ms: int) -> int`: validates `timestamp_ms` is an `int` (rejecting `bool` with `TypeError`). Requires monotonic non-decreasing timestamps (`timestamp_ms >= last_timestamp_ms` when prior events exist); if `timestamp_ms < last_timestamp_ms`, raises `ValueError` without modifying internal state. Evicts events with `ts <= timestamp_ms - window_ms` (left-open, right-closed window `(timestamp_ms - window_ms, timestamp_ms]`), records this event (counting duplicate timestamps as distinct events), updates `last_timestamp_ms`, and returns the active event count.\n   - `count(now_ms: int | None = None) -> int`: non-mutating query. If `now_ms is None`, returns the current active event count as of `last_timestamp_ms` (0 if empty). If `now_ms` is provided, validates it is an `int` (rejecting `bool` with `TypeError`), raises `ValueError` without mutating state if `last_timestamp_ms is not None and now_ms < last_timestamp_ms`, and returns the count of recorded events in `(now_ms - window_ms, now_ms]`.\n\n2. `c03_sliding_window.cli`:\n   - `run_cli(argv: Sequence[str] | None = None, *, stdin: TextIO | None = None, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int`: accepts `--window-ms <int>` (required). Reads millisecond timestamps one per non-blank line from `stdin` (default `sys.stdin`), calls `SlidingWindowCounter.record(ts)`, and writes `<count>\\n` to `stdout` (default `sys.stdout`). Blank/whitespace-only lines are skipped. Returns `0` on success. On invalid arguments, non-positive `--window-ms`, malformed integer lines, or out-of-order timestamps, writes an error message to `stderr` (default `sys.stderr`) and returns exit code `2`.\n   - `main() -> None`: calls `raise SystemExit(run_cli())`.\n\nPackage `__init__.py` re-exports `SlidingWindowCounter`, `main`, and `run_cli`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

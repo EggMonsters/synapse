@@ -1,0 +1,39 @@
+{
+  "id": "C06",
+  "family": "F06",
+  "kind": "code",
+  "cue": "implicit",
+  "module_count": 3,
+  "package": "c06_event_bus",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c06_event_bus/models.py",
+      "depends_on": [],
+      "summary": "Data models (Subscription, DeliveryError, PublishReport) and input validators for topic, subscriber_id, and callback."
+    },
+    {
+      "ref": "M2",
+      "file": "c06_event_bus/registry.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Per-topic ordered subscription registry supporting idempotent subscribe, unsubscribe, topic listing, and immutable snapshots."
+    },
+    {
+      "ref": "M3",
+      "file": "c06_event_bus/bus.py",
+      "depends_on": [
+        "M1",
+        "M2"
+      ],
+      "summary": "EventBus facade coordinating topic-scoped subscriptions and snapshot-isolated broadcast dispatch with error isolation."
+    }
+  ],
+  "prompt": "给消息总线增加按主题订阅、退订和广播能力。按订阅顺序通知。回调中的增删从下一次广播生效。",
+  "public_contract": "Package `c06_event_bus` provides a topic-based synchronous event bus.\n\n1. `c06_event_bus.models`:\n   - `Subscription(topic: str, subscriber_id: str, callback: Callable[[Any], Any])` (frozen dataclass)\n   - `DeliveryError(topic: str, subscriber_id: str, error_type: str, message: str)` (frozen dataclass)\n   - `PublishReport(topic: str, attempted: int, delivered: int, errors: tuple[DeliveryError, ...])` (frozen dataclass)\n   - `validate_topic(topic: str) -> str`: raises TypeError if not str, ValueError if empty/whitespace-only; returns stripped topic.\n   - `validate_subscriber_id(subscriber_id: str) -> str`: raises TypeError if not str, ValueError if empty/whitespace-only; returns stripped subscriber_id.\n   - `validate_callback(callback: Any) -> Callable[[Any], Any]`: raises TypeError if not callable; returns callback.\n\n2. `c06_event_bus.registry`:\n   - `SubscriptionRegistry`:\n     - `subscribe(topic: str, subscriber_id: str, callback: Callable[[Any], Any]) -> bool`: validates arguments. Registers subscriber under `topic` preserving insertion order and returns True. If `(topic, subscriber_id)` is already registered, leaves the existing entry and its order untouched and returns False.\n     - `unsubscribe(topic: str, subscriber_id: str) -> bool`: validates topic and subscriber_id. Removes the subscription if present and returns True; returns False if absent.\n     - `snapshot(topic: str) -> tuple[Subscription, ...]`: validates topic and returns an immutable tuple of current subscriptions for that topic in registration order.\n     - `list_subscribers(topic: str) -> list[str]`: validates topic and returns a fresh list of active subscriber_ids in registration order.\n     - `topics() -> list[str]`: returns sorted list of topics with at least one active subscriber.\n\n3. `c06_event_bus.bus`:\n   - `EventBus(registry: SubscriptionRegistry | None = None)`:\n     - `subscribe(topic, subscriber_id, callback) -> bool`\n     - `unsubscribe(topic, subscriber_id) -> bool`\n     - `subscribers(topic) -> list[str]`\n     - `topics() -> list[str]`\n     - `publish(topic: str, payload: Any) -> PublishReport`: validates topic, captures a snapshot of subscribers for `topic` before invoking any callback, and calls each `callback(payload)` in registration order. Mutations (subscribe/unsubscribe) performed inside callbacks take effect only on subsequent `publish` calls and do not skip or duplicate callbacks in the active broadcast. Exceptions raised by any callback are caught, recorded as `DeliveryError(topic=..., subscriber_id=..., error_type=type(exc).__name__, message=str(exc))`, and dispatch continues to remaining subscribers. Returns `PublishReport(topic, attempted, delivered, errors)`.\n\nTop-level `c06_event_bus` re-exports `Subscription`, `DeliveryError`, `PublishReport`, `SubscriptionRegistry`, and `EventBus`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

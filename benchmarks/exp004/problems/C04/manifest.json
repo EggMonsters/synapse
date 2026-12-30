@@ -1,0 +1,39 @@
+{
+  "id": "C04",
+  "family": "F04",
+  "kind": "code",
+  "cue": "implicit",
+  "module_count": 3,
+  "package": "c04_inventory_ledger",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c04_inventory_ledger/models.py",
+      "depends_on": [],
+      "summary": "Immutable data models, rejection reason constants, and schema validation for inventory events."
+    },
+    {
+      "ref": "M2",
+      "file": "c04_inventory_ledger/ledger.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Stateful inventory ledger with global event_id deduplication and non-negative balance enforcement."
+    },
+    {
+      "ref": "M3",
+      "file": "c04_inventory_ledger/report.py",
+      "depends_on": [
+        "M1",
+        "M2"
+      ],
+      "summary": "Daily inventory report aggregation and JSON-serializable dictionary formatting."
+    }
+  ],
+  "prompt": "把库存事件按商品汇成日报。事件编号全局去重。负库存事件拒绝但仍占用编号。结果按商品排序。",
+  "public_contract": "Package `c04_inventory_ledger` provides three modules:\n\n1. `c04_inventory_ledger.models`:\n   - Constants: `REASON_DUPLICATE_EVENT_ID = \"duplicate_event_id\"` and `REASON_NEGATIVE_INVENTORY = \"negative_inventory\"`.\n   - Frozen dataclasses:\n     - `InventoryEvent(event_id: str, sku: str, delta: int)`\n     - `RejectedEvent(event_id: str, sku: str, delta: int, reason: str)`\n     - `ItemDailySummary(sku: str, ending_balance: int, total_in: int, total_out: int, accepted_count: int, rejected_count: int)` where `total_out` is the non-negative sum of outgoing quantities (`-delta` for accepted negative deltas).\n     - `DailyReport(items: tuple[ItemDailySummary, ...], rejections: tuple[RejectedEvent, ...])`\n   - `validate_event(event: InventoryEvent) -> InventoryEvent`: checks `isinstance(event, InventoryEvent)` (`TypeError`), checks `event.event_id` and `event.sku` are `str` (`TypeError`) and non-blank (`ValueError`), and checks `event.delta` is `int` excluding `bool` (`TypeError`). Returns `event`.\n\n2. `c04_inventory_ledger.ledger`:\n   - `InventoryLedger`: maintains per-SKU balances (starting at 0 for any SKU referenced by an event) and a global set of consumed `event_id` values across all SKUs.\n   - `apply(event: InventoryEvent) -> bool`: validates `event` first (validation errors raise without modifying state or consuming `event_id`). If `event.event_id` has already been seen (for the same or any other SKU), records `RejectedEvent(..., reason=REASON_DUPLICATE_EVENT_ID)`, increments that SKU's `rejected_count`, and returns `False`. Otherwise, immediately marks `event.event_id` as seen globally; if `balance + event.delta < 0`, leaves balance unchanged, records `RejectedEvent(..., reason=REASON_NEGATIVE_INVENTORY)`, increments that SKU's `rejected_count`, and returns `False`. Otherwise updates balance, accumulates `total_in` (when `delta > 0`) or `total_out` (when `delta < 0`), increments `accepted_count`, and returns `True`.\n   - `apply_all(events: Iterable[InventoryEvent]) -> None`: applies each event in sequence (rejecting bare `str`/`bytes` with `TypeError`).\n   - `balance_of(sku: str) -> int`: returns current non-negative balance for `sku` (`0` if unseen; `TypeError` if `sku` is not `str`).\n   - `has_seen_event_id(event_id: str) -> bool`: returns whether `event_id` has been consumed (`TypeError` if not `str`).\n   - `rejections() -> tuple[RejectedEvent, ...]`: returns all recorded rejections in arrival order.\n   - `summaries() -> tuple[ItemDailySummary, ...]`: returns summaries for all seen SKUs sorted ascending by `sku`.\n\n3. `c04_inventory_ledger.report`:\n   - `build_daily_report(events: Iterable[InventoryEvent]) -> DailyReport`: processes `events` through a fresh `InventoryLedger` and returns `DailyReport(items=ledger.summaries(), rejections=ledger.rejections())`.\n   - `format_daily_report(report: DailyReport) -> dict[str, object]`: validates `isinstance(report, DailyReport)` (`TypeError`) and returns a JSON-serializable dict `{\"items\": [...], \"rejections\": [...]}`.\n\nPackage `__init__.py` re-exports all public symbols above.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

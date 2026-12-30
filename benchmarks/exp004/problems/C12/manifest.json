@@ -1,0 +1,30 @@
+{
+  "id": "C12",
+  "family": "F12",
+  "kind": "fix",
+  "cue": "explicit",
+  "module_count": 2,
+  "package": "c12_chunk_importer",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c12_chunk_importer/decoder.py",
+      "depends_on": [],
+      "summary": "Incremental UTF-8 byte-chunk decoder and physical line splitter handling LF, CR, and CRLF across boundaries."
+    },
+    {
+      "ref": "M2",
+      "file": "c12_chunk_importer/importer.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "High-level text importer producing ImportedLine records with preserved 1-based physical line numbers."
+    }
+  ],
+  "prompt": "修复文本导入器在分块边界多算空行和中文乱码的问题。保留物理行号并允许末行没有换行符。",
+  "public_contract": "Package `c12_chunk_importer` provides two modules:\n\n1. `c12_chunk_importer.decoder`:\n   - `ChunkLineDecoder()`: stateful incremental UTF-8 decoder and line splitter.\n     - `feed(chunk: bytes) -> list[tuple[int, str]]`: validates `chunk` is `bytes`/`bytearray`/`memoryview` (raising `TypeError` otherwise) and raises `RuntimeError` if called after `finish()`. Decodes UTF-8 strictly across chunk boundaries (raising `UnicodeDecodeError` on invalid byte sequences), splits lines on `\\r\\n`, `\\n`, or `\\r` consistently across arbitrary chunk splits, strips line terminators, and returns completed `(line_no, text)` pairs with 1-based physical line numbers.\n     - `finish() -> list[tuple[int, str]]`: finalizes incremental UTF-8 decoding (raising `UnicodeDecodeError` on truncated trailing multi-byte sequences), emits the final unterminated line if any characters remain buffered, and returns `[]` for empty input or input ending cleanly with a line terminator. Calling `finish()` more than once is a no-op returning `[]`.\n\n2. `c12_chunk_importer.importer`:\n   - `ImportedLine`: frozen dataclass with fields `line_no: int` (1-based physical line number) and `text: str`.\n   - `TextImporter(skip_blank: bool = False)`:\n     - `import_chunks(chunks: Iterable[bytes]) -> list[ImportedLine]`: feeds each chunk through `ChunkLineDecoder`, calls `finish()`, and returns `ImportedLine` records. When `skip_blank=True`, lines where `text.strip() == \"\"` are omitted while keeping each remaining line's original 1-based physical `line_no`. Empty input yields `[]`.\n     - `import_bytes(data: bytes, chunk_size: int = 4096) -> list[ImportedLine]`: validates `chunk_size` is a positive `int` (not `bool`, raising `ValueError` if `<= 0` or `TypeError` if not `int`), slices `data` into chunks of `chunk_size`, and delegates to `import_chunks`.\n\nPackage `__init__.py` re-exports `ChunkLineDecoder`, `ImportedLine`, and `TextImporter`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

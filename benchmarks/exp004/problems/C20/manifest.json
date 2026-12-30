@@ -1,0 +1,57 @@
+{
+  "id": "C20",
+  "family": "F20",
+  "kind": "fix",
+  "cue": "explicit",
+  "module_count": 5,
+  "package": "c20_config_bus",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c20_config_bus/parser.py",
+      "depends_on": [],
+      "summary": "Multi-source configuration parser (dict, JSON, dotted key=value) and deep merge utilities."
+    },
+    {
+      "ref": "M2",
+      "file": "c20_config_bus/validator.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Schema and custom rule validator for merged configuration dictionaries."
+    },
+    {
+      "ref": "M3",
+      "file": "c20_config_bus/snapshot.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Immutable configuration snapshot container with deep-frozen mappings and safe dict export."
+    },
+    {
+      "ref": "M4",
+      "file": "c20_config_bus/notifier.py",
+      "depends_on": [
+        "M3"
+      ],
+      "summary": "Ordered subscriber registry with fault-isolated snapshot notification dispatch."
+    },
+    {
+      "ref": "M5",
+      "file": "c20_config_bus/bus.py",
+      "depends_on": [
+        "M1",
+        "M2",
+        "M3",
+        "M4"
+      ],
+      "summary": "Atomic configuration bus coordinating multi-source reload, snapshot publication, notification, and rollback."
+    }
+  ],
+  "prompt": "修复多来源配置订阅在校验失败时发布半成品的问题。要求解析、校验、快照、通知和回滚保持原子可见性。",
+  "public_contract": "Package `c20_config_bus` implements a multi-source configuration bus with schema validation, immutable versioned snapshots, fault-isolated subscriber notifications, and rollback.\n\nModules & Public APIs:\n1. `c20_config_bus.parser`:\n   - `ConfigParseError(ValueError)`.\n   - `ConfigSource(name: str, kind: str, content: Any)` where `kind` is `'dict'`, `'json'`, or `'kv'` (dotted `key=value` lines supporting comments `#` and blank lines).\n   - `parse_source(source: ConfigSource) -> dict[str, Any]` and `deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]`.\n\n2. `c20_config_bus.validator`:\n   - `ConfigValidationError(ValueError)` carrying `.errors: list[str]`.\n   - `FieldRule(path: str, required: bool = False, expected_type: type | tuple[type, ...] | None = None, min_value: int | float | None = None, max_value: int | float | None = None, allowed_values: tuple[Any, ...] | None = None)`.\n   - `ConfigValidator(rules=None, custom_checks=None)` with `validate(config: dict[str, Any]) -> None`.\n\n3. `c20_config_bus.snapshot`:\n   - `ConfigSnapshot(version: int, data: Mapping[str, Any], sources: tuple[str, ...])` created via `ConfigSnapshot.create(version, data, sources)`.\n   - `data` must be deeply immutable (nested mappings read-only, lists frozen as tuples) so callers and later reloads cannot mutate historical snapshots. Provides `to_dict() -> dict[str, Any]` and `get(dotted_path: str, default=None) -> Any`.\n\n4. `c20_config_bus.notifier`:\n   - `SubscriberError(subscriber_id: str, error: Exception)` and `DispatchReport(notified: list[str], errors: list[SubscriberError])`.\n   - `SubscriberHub`: `subscribe(callback, subscriber_id=None) -> str`, `unsubscribe(subscriber_id) -> bool`, `notify(snapshot) -> DispatchReport` (delivers to all subscribers in order even if an earlier subscriber raises an exception, recording failures in `DispatchReport.errors`).\n\n5. `c20_config_bus.bus`:\n   - `ReloadResult(changed: bool, snapshot: ConfigSnapshot, dispatch: DispatchReport)`.\n   - `ConfigBus(validator=None, hub=None)`: `current_snapshot() -> ConfigSnapshot`, `.version -> int`, `history() -> tuple[ConfigSnapshot, ...]`, `subscribe(...)`, `unsubscribe(...)`, `reload(sources: Sequence[ConfigSource]) -> ReloadResult`, `rollback(target_version: int | None = None) -> ReloadResult`.\n   - Multi-source `reload` must parse, merge, and validate completely before touching live state: failures leave version/snapshot unchanged and send zero notifications; a successful effective change increments version by exactly 1 and notifies subscribers once; reloading an effectively identical configuration does not bump version and does not notify subscribers.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

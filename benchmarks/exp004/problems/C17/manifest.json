@@ -1,0 +1,39 @@
+{
+  "id": "C17",
+  "family": "F17",
+  "kind": "fix",
+  "cue": "implicit",
+  "module_count": 3,
+  "package": "c17_dir_tree",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c17_dir_tree/node.py",
+      "depends_on": [],
+      "summary": "Directory node model and directory name validation."
+    },
+    {
+      "ref": "M2",
+      "file": "c17_dir_tree/path_cache.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Bidirectional node-id to canonical path cache with substring search."
+    },
+    {
+      "ref": "M3",
+      "file": "c17_dir_tree/tree.py",
+      "depends_on": [
+        "M1",
+        "M2"
+      ],
+      "summary": "Hierarchical directory tree supporting creation, reparenting, path lookup, and search."
+    }
+  ],
+  "prompt": "目录树改父节点后旧路径仍出现在搜索结果里。让移动、路径缓存和查找保持一致。",
+  "public_contract": "Package `c17_dir_tree` manages an in-memory directory tree with a bidirectional path cache for fast lookup and search.\n\nModules & Public APIs:\n1. `c17_dir_tree.node`:\n   - `validate_dir_name(name: str) -> str`: validates that a directory segment is non-empty, contains no `/` or `\\`, and is not `.` or `..`; raises `ValueError` otherwise.\n   - `DirNode(node_id: str, name: str, parent_id: str | None, children: list[str])`: dataclass representing a directory entry.\n\n2. `c17_dir_tree.path_cache`:\n   - `PathCache`: maintains a 1-to-1 mapping between active `node_id`s and canonical POSIX paths (e.g., `/`, `/docs`, `/docs/specs`).\n   - Methods: `set_path(node_id: str, path: str) -> None` (replaces any previous path registered for `node_id`), `remove_node(node_id: str) -> None`, `get_path(node_id: str) -> str | None`, `get_node_id(path: str) -> str | None`, `search(query: str) -> list[str]` (sorted list of active paths containing `query`), `all_paths() -> list[str]`.\n\n3. `c17_dir_tree.tree`:\n   - `DirectoryTree`: initialized with root node `root` at path `/`.\n   - `add_dir(parent_id: str, name: str, node_id: str | None = None) -> str`: adds a child directory under `parent_id`, rejecting unknown parents, invalid names, duplicate `node_id`, or duplicate child names under the same parent with `ValueError`.\n   - `move_dir(node_id: str, new_parent_id: str) -> None`: reparents `node_id` under `new_parent_id`. Rejects moving root, unknown nodes, cycles (moving into self or any descendant), or name collisions under `new_parent_id` by raising `ValueError` without modifying the tree or cache. On success, atomically updates the parent links and cached paths for the moved node and all of its descendants while leaving unrelated subtrees untouched.\n   - `get_path(node_id: str) -> str`, `resolve_path(path: str) -> str | None`, `search(query: str) -> list[str]`, `list_children(parent_id: str) -> list[str]`, `list_subtree_paths(node_id: str) -> list[str]`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

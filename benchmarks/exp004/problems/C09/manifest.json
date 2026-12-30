@@ -1,0 +1,57 @@
+{
+  "id": "C09",
+  "family": "F09",
+  "kind": "code",
+  "cue": "explicit",
+  "module_count": 5,
+  "package": "c09_file_manifest",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c09_file_manifest/models.py",
+      "depends_on": [],
+      "summary": "Data models (FileRecord, ManifestSnapshot, ManifestDiff) and ManifestError exception."
+    },
+    {
+      "ref": "M2",
+      "file": "c09_file_manifest/hasher.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Streaming SHA-256 content hasher returning exact byte size and lowercase hex digest."
+    },
+    {
+      "ref": "M3",
+      "file": "c09_file_manifest/scanner.py",
+      "depends_on": [
+        "M1",
+        "M2"
+      ],
+      "summary": "Recursive regular-file directory scanner that skips symlinks, applies path exclusions, and outputs sorted POSIX relative records."
+    },
+    {
+      "ref": "M4",
+      "file": "c09_file_manifest/diff.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Snapshot comparison engine producing stably sorted added, removed, and modified path reports."
+    },
+    {
+      "ref": "M5",
+      "file": "c09_file_manifest/store.py",
+      "depends_on": [
+        "M1",
+        "M3",
+        "M4"
+      ],
+      "summary": "JSON manifest persistence and incremental update workflow that automatically excludes the output manifest file itself."
+    }
+  ],
+  "prompt": "实现增量文件清单工具。扫描普通文件、记录相对路径与内容摘要、比较快照并生成三类排序报告。跳过符号链接。",
+  "public_contract": "Package `c09_file_manifest` provides incremental directory manifest scanning, snapshot comparison, and JSON manifest persistence.\n\n1. `c09_file_manifest.models`:\n   - `ManifestError(ValueError)`: raised for invalid root paths, invalid chunk sizes, or malformed manifest files.\n   - `FileRecord(rel_path: str, size: int, sha256: str)` (frozen dataclass): `rel_path` uses POSIX `/` separators relative to the scanned root.\n   - `ManifestSnapshot(version: int, records: tuple[FileRecord, ...])` (frozen dataclass): `records` sorted ascending by `rel_path`.\n   - `ManifestDiff(added: tuple[str, ...], removed: tuple[str, ...], modified: tuple[str, ...])` (frozen dataclass) with property `has_changes -> bool`.\n\n2. `c09_file_manifest.hasher`:\n   - `hash_file(path: str | Path, chunk_size: int = 65536) -> tuple[int, str]`: validates `chunk_size` is a positive `int` (not `bool`), reads file in binary chunks, and returns `(byte_size, sha256_lowercase_hex)`.\n\n3. `c09_file_manifest.scanner`:\n   - `normalize_rel_path(path: Path, root: Path) -> str`: returns `path.relative_to(root).as_posix()`.\n   - `scan_directory(root: str | Path, exclude_paths: Iterable[str | Path] | None = None) -> ManifestSnapshot`: validates `root` exists and is a directory (raising `ManifestError` otherwise), recursively scans regular files without following or indexing symbolic links (both symlink files and symlink directories are skipped), excludes any matching paths in `exclude_paths`, and returns a `ManifestSnapshot(version=1, records=...)` with records sorted ascending by `rel_path`.\n\n4. `c09_file_manifest.diff`:\n   - `diff_snapshots(previous: ManifestSnapshot, current: ManifestSnapshot) -> ManifestDiff`: compares snapshots by `rel_path`. Paths only in `current` go to `added`; paths only in `previous` go to `removed`; paths in both with differing `sha256` or `size` go to `modified`. All three tuples are sorted ascending by `rel_path`.\n   - `format_diff_report(diff: ManifestDiff) -> dict[str, list[str]]`: returns `{\"added\": [...], \"removed\": [...], \"modified\": [...]}`.\n\n5. `c09_file_manifest.store`:\n   - `save_manifest(snapshot: ManifestSnapshot, output_path: str | Path) -> Path`: writes UTF-8 JSON with sorted records and returns the output `Path`.\n   - `load_manifest(path: str | Path) -> ManifestSnapshot`: loads and validates a manifest JSON file, raising `ManifestError` if missing or malformed.\n   - `update_manifest(root: str | Path, manifest_path: str | Path, previous: ManifestSnapshot | None = None) -> tuple[ManifestSnapshot, ManifestDiff]`: scans `root` while excluding `manifest_path` itself (if inside `root`), diffs against `previous` (or the existing `manifest_path` on disk if present, otherwise an empty snapshot), saves the new snapshot to `manifest_path`, and returns `(current_snapshot, diff)`.\n\nTop-level `c09_file_manifest` re-exports `ManifestError`, `FileRecord`, `ManifestSnapshot`, `ManifestDiff`, `hash_file`, `normalize_rel_path`, `scan_directory`, `diff_snapshots`, `format_diff_report`, `save_manifest`, `load_manifest`, and `update_manifest`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

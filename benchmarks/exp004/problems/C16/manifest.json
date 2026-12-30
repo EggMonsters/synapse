@@ -1,0 +1,40 @@
+{
+  "id": "C16",
+  "problem_version": "1.1",
+  "family": "F16",
+  "kind": "fix",
+  "cue": "explicit",
+  "module_count": 3,
+  "package": "c16_summary_cli",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c16_summary_cli/parser.py",
+      "depends_on": [],
+      "summary": "Line-oriented record parser and input validation for category,amount rows."
+    },
+    {
+      "ref": "M2",
+      "file": "c16_summary_cli/formatter.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Deterministic summary aggregation and canonical UTF-8 JSON renderer."
+    },
+    {
+      "ref": "M3",
+      "file": "c16_summary_cli/cli.py",
+      "depends_on": [
+        "M1",
+        "M2"
+      ],
+      "summary": "Command-line interface reading from stdin pipe or file through a unified pipeline."
+    }
+  ],
+  "prompt": "修复汇总命令在管道输入和文件输入下输出不一致的问题。两种来源共享同一校验与渲染流程。",
+  "public_contract": "Package `c16_summary_cli` implements a CLI tool that aggregates `category,amount` lines into a deterministic JSON summary.\n\nModules & Public APIs:\n1. `c16_summary_cli.parser`:\n   - `InputValidationError(ValueError)`: raised when a non-empty line is malformed (missing comma, empty category, non-integer or negative amount).\n   - `Record(category: str, amount: int)`: immutable dataclass representing one validated row.\n   - `parse_records(text: str) -> list[Record]`: parses UTF-8 text supporting both `\\n` and `\\r\\n` line endings, skips blank/whitespace-only lines, strips surrounding whitespace from category and amount, accepts empty input (returning `[]`), and raises `InputValidationError` on invalid rows.\n\n2. `c16_summary_cli.formatter`:\n   - `build_summary(records: list[Record]) -> dict[str, object]`: returns `{\"by_category\": {cat: total, ...}, \"total_amount\": int, \"total_count\": int}` where `by_category` keys are sorted alphabetically.\n   - `render_summary(summary: dict[str, object]) -> str`: serializes the summary as single-line canonical UTF-8 JSON (`sort_keys=True`, non-ASCII characters preserved directly without Unicode escape sequences; standard or compact JSON separators are both accepted) ending with a single `\\n`.\n   - `summarize_text(text: str) -> str`: runs `parse_records`, `build_summary`, and `render_summary` in sequence.\n\n3. `c16_summary_cli.cli`:\n   - `main(argv: list[str] | None = None, stdin: TextIO | None = None, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int`: reads UTF-8 text either from `--file <path>` (or stdin when `--file` is omitted or `-`), passes the text through the single shared validation and rendering pipeline, writes output to `stdout`, and returns `0`.\n   - On invalid arguments, unreadable/missing files, invalid UTF-8 decoding, or `InputValidationError`, writes the error message strictly to `stderr` (leaving `stdout` completely empty) and returns exit code `2`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

@@ -1,0 +1,30 @@
+{
+  "id": "C11",
+  "family": "F11",
+  "kind": "fix",
+  "cue": "implicit",
+  "module_count": 2,
+  "package": "c11_lru_cache",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c11_lru_cache/store.py",
+      "depends_on": [],
+      "summary": "Core bounded LRU cache storage supporting lookup, insertion, update, deletion, and recency ordering."
+    },
+    {
+      "ref": "M2",
+      "file": "c11_lru_cache/service.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "External cache service facade managing default lookups, lazy loading, and hit/miss statistics."
+    }
+  ],
+  "prompt": "缓存读过的项仍会被下一次写入挤掉。容量为零时还会崩溃。请让缓存和外部接口恢复约定行为。",
+  "public_contract": "Package `c11_lru_cache` provides two modules:\n\n1. `c11_lru_cache.store`:\n   - `MISSING`: unique sentinel object used to distinguish absent keys from stored `None` values.\n   - `LRUCache(capacity: int)`: bounded least-recently-used cache.\n     - `capacity` must be a non-negative `int` (reject `bool` or non-`int` with `TypeError`, and negative values with `ValueError`).\n     - `capacity` property returns the configured capacity; `__len__()` returns current entry count; `__contains__(key)` checks membership without mutating recency.\n     - `get(key, default=None)`: returns the stored value (including `None`) and marks `key` as most recently used if present; returns `default` if absent.\n     - `lookup(key) -> tuple[bool, Any]`: returns `(True, value)` and marks `key` as most recently used if present; otherwise returns `(False, MISSING)`.\n     - `put(key, value) -> None`: inserts or updates `key` and marks it as most recently used. When `capacity == 0`, does nothing and never stores entries. When full on a new key, evicts the least recently used entry before inserting.\n     - `delete(key) -> bool`: removes `key` if present and returns `True`; returns `False` if absent.\n     - `keys() -> list[Any]`: returns stored keys ordered from least recently used to most recently used.\n\n2. `c11_lru_cache.service`:\n   - `CacheService(capacity: int)`: facade over `LRUCache` with hit/miss tracking.\n     - `set(key, value) -> None`: stores `value` under `key`.\n     - `get_or_default(key, default=None) -> Any`: increments `hits` and returns stored value when present (even if the stored value is `None`); increments `misses` and returns `default` when absent.\n     - `fetch(key, loader: Callable[[], Any] | None = None) -> Any`: increments `hits` and returns stored value without invoking `loader` when present (including when the stored value is `None`). When absent, increments `misses`; if `loader` is provided, calls `loader()`, stores the result under `key`, and returns it; if `loader is None`, raises `KeyError(key)`.\n     - `delete(key) -> bool`: removes `key` from the underlying cache.\n     - `snapshot() -> dict[str, Any]`: returns `{\"capacity\": int, \"size\": int, \"keys\": list[Any], \"hits\": int, \"misses\": int}`.\n\nPackage `__init__.py` re-exports `MISSING`, `LRUCache`, and `CacheService`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

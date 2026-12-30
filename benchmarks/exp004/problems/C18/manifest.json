@@ -1,0 +1,58 @@
+{
+  "id": "C18",
+  "family": "F18",
+  "kind": "fix",
+  "cue": "explicit",
+  "module_count": 5,
+  "package": "c18_build_graph",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c18_build_graph/model.py",
+      "depends_on": [],
+      "summary": "Core data structures and exception types for build targets, snapshots, and results."
+    },
+    {
+      "ref": "M2",
+      "file": "c18_build_graph/graph.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Directed acyclic build graph with dependency validation, topological sorting, and downstream traversal."
+    },
+    {
+      "ref": "M3",
+      "file": "c18_build_graph/planner.py",
+      "depends_on": [
+        "M1",
+        "M2"
+      ],
+      "summary": "Incremental change planner determining the deduplicated topological rebuild list."
+    },
+    {
+      "ref": "M4",
+      "file": "c18_build_graph/store.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Snapshot store holding published build outputs, fingerprints, and monotonic version numbers."
+    },
+    {
+      "ref": "M5",
+      "file": "c18_build_graph/executor.py",
+      "depends_on": [
+        "M1",
+        "M2",
+        "M3",
+        "M4"
+      ],
+      "summary": "Build executor orchestrating validation, incremental execution, and atomic snapshot publication."
+    }
+  ],
+  "prompt": "修复构建图的增量执行。叶子输入变动时漏跑部分依赖者。失败后仍发布了新快照。",
+  "public_contract": "Package `c18_build_graph` implements an incremental build graph engine with atomic snapshot publication.\n\nModules & Public APIs:\n1. `c18_build_graph.model`:\n   - `CycleError(ValueError)`: raised when the dependency graph contains a cycle.\n   - `BuildExecutionError(RuntimeError)`: raised when a target action fails during execution.\n   - `TargetSpec(name: str, deps: tuple[str, ...], action: Callable[[dict[str, Any]], Any], input_fingerprint: str = \"\")`.\n   - `BuildSnapshot(version: int, input_fingerprints: dict[str, str], dep_signatures: dict[str, tuple[str, ...]], outputs: dict[str, Any])`.\n   - `BuildResult(executed: list[str], skipped: list[str], snapshot_version: int)`.\n\n2. `c18_build_graph.graph`:\n   - `BuildGraph`: methods `set_target(spec: TargetSpec) -> None`, `update_input(name: str, input_fingerprint: str) -> None`, `get_target(name: str) -> TargetSpec`, `target_names() -> list[str]`, `direct_dependents(name: str) -> list[str]`, `transitive_dependents(names: Iterable[str]) -> set[str]`, `topological_order() -> list[str]`.\n   - Must validate that all referenced dependencies exist (raising `ValueError`) and that no cycles exist (raising `CycleError`).\n\n3. `c18_build_graph.planner`:\n   - `ChangePlanner.plan(graph: BuildGraph, snapshot: BuildSnapshot) -> list[str]`: returns the ordered, deduplicated list of targets that must be built because their inputs/deps changed, they have no cached output, or an upstream dependency changed transitively.\n\n4. `c18_build_graph.store`:\n   - `SnapshotStore`: starts at `version=0`; `current() -> BuildSnapshot` returns an isolated copy of the published snapshot; `commit(input_fingerprints, dep_signatures, outputs) -> BuildSnapshot` publishes a new version.\n\n5. `c18_build_graph.executor`:\n   - `BuildExecutor(graph: BuildGraph, store: SnapshotStore | None = None, planner: ChangePlanner | None = None)` with `.store` property and `.build() -> BuildResult`.\n   - Validates the graph before running any action, runs only planned targets once each in topological order, performs zero target executions and keeps the snapshot version unchanged when nothing changed, and commits a new snapshot only if every planned target succeeds (leaving the previously published snapshot intact on any failure).",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

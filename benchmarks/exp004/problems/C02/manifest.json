@@ -1,0 +1,30 @@
+{
+  "id": "C02",
+  "family": "F02",
+  "kind": "code",
+  "cue": "implicit",
+  "module_count": 2,
+  "package": "c02_schedule_gaps",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c02_schedule_gaps/intervals.py",
+      "depends_on": [],
+      "summary": "Validate, clip, and merge half-open integer time intervals [start, end)."
+    },
+    {
+      "ref": "M2",
+      "file": "c02_schedule_gaps/finder.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Query available half-open schedule gaps within business hours."
+    }
+  ],
+  "prompt": "给排班工具加一个空档查询入口。将同一天的占用区间裁到营业时间内并返回剩余半开区间。",
+  "public_contract": "Package `c02_schedule_gaps` models same-day time intervals as half-open integer tuples `Interval = tuple[int, int]` representing `[start, end)`.\n\n1. `c02_schedule_gaps.intervals`:\n   - `Interval`: type alias for `tuple[int, int]`.\n   - `validate_interval(interval: Interval, *, allow_empty: bool = False) -> Interval`: validates that `interval` is a 2-tuple of `int` (explicitly rejecting `bool` with `TypeError`). Raises `ValueError` if `start > end`, or if `not allow_empty` and `start == end`. Returns `(start, end)`.\n   - `clip_and_merge(busy_intervals: Iterable[Interval], window: Interval) -> list[Interval]`: validates `window` (allowing `start == end`, rejecting `start > end` with `ValueError`) and validates every element in `busy_intervals` (allowing empty `[t, t)` busy intervals, rejecting `start > end` with `ValueError` even if outside `window`, and never mutating the caller's iterable/list). Clips each busy interval to `window`, discards empty clipped intervals, sorts them, and merges all overlapping or touching (`next_start <= current_end`) intervals into a new sorted list of disjoint, non-adjacent, non-empty intervals.\n\n2. `c02_schedule_gaps.finder`:\n   - `find_free_gaps(business_hours: Interval, busy_intervals: Iterable[Interval]) -> list[Interval]`: validates `business_hours` and `busy_intervals`, clips and merges busy intervals against `business_hours`, and returns the remaining sorted, disjoint, non-empty half-open free intervals `[start, end)` covering all unoccupied time within `business_hours`. Returns `[]` when `business_hours` is empty or completely covered.\n\nPackage `__init__.py` re-exports `Interval`, `clip_and_merge`, `find_free_gaps`, and `validate_interval`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

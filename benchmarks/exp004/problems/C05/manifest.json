@@ -1,0 +1,39 @@
+{
+  "id": "C05",
+  "family": "F05",
+  "kind": "code",
+  "cue": "explicit",
+  "module_count": 3,
+  "package": "c05_config_merge",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c05_config_merge/validator.py",
+      "depends_on": [],
+      "summary": "Validate JSON-compatible configuration values and deep-clone configuration layers."
+    },
+    {
+      "ref": "M2",
+      "file": "c05_config_merge/merger.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "Recursive two-layer JSON object merger with whole-list replacement and null-key deletion."
+    },
+    {
+      "ref": "M3",
+      "file": "c05_config_merge/pipeline.py",
+      "depends_on": [
+        "M1",
+        "M2"
+      ],
+      "summary": "Three-layer defaults/project/cli configuration merge entrypoints for dicts and JSON strings."
+    }
+  ],
+  "prompt": "实现 JSON 配置的三层合并。按默认值、项目、命令行顺序递归覆盖。数组整体替换。显式 null 删除键。",
+  "public_contract": "Package `c05_config_merge` provides three modules:\n\n1. `c05_config_merge.validator`:\n   - Type aliases: `JsonValue` and `JsonObject = dict[str, JsonValue]`.\n   - `validate_json_value(value: object) -> None`: validates that `value` is standard JSON-compatible (`None`, `bool`, `int`, finite `float`, `str`, `list` of valid JSON values, or `dict` with `str` keys and valid JSON values). Raises `ValueError` for non-finite floats (`NaN`, `Infinity`, `-Infinity`) and `TypeError` for non-JSON types or non-`str` dictionary keys.\n   - `validate_layer(layer: object, *, layer_name: str = \"layer\") -> JsonObject`: requires `layer` to be a `dict` passing `validate_json_value`, and returns a deep copy so caller data is isolated.\n\n2. `c05_config_merge.merger`:\n   - `merge_two(base: JsonObject, override: JsonObject) -> JsonObject`: validates and deep-copies both inputs, then merges `override` onto `base` recursively:\n     - When a key maps to `None` in an object layer, that key is deleted from the target object (deleting an absent key is a no-op).\n     - When both target and override values for a key are `dict`, they are merged recursively, preserving unaffected sibling keys.\n     - When an override value is a `dict` replacing a non-`dict` or absent key, a fresh object is created (preserving `{}` and omitting any keys explicitly mapped to `None`).\n     - Lists (`list`) are replaced wholesale rather than concatenated, and list elements are preserved as-is.\n     - Falsy values (`False`, `0`, `0.0`, `\"\"`, `[]`, `{}`) are treated as explicit present values and override prior values rather than being treated as missing.\n     - Neither input is mutated, and the returned object shares no mutable nested `dict` or `list` references with either input.\n\n3. `c05_config_merge.pipeline`:\n   - `merge_config_layers(defaults: JsonObject, project: JsonObject | None = None, cli: JsonObject | None = None) -> JsonObject`: merges in order `defaults -> project -> cli`. `defaults` must be a `dict` (`TypeError` if `None` or non-`dict`); omitted `project` or `cli` (`None`) defaults to `{}`.\n   - `merge_config_json(defaults_json: str, project_json: str | None = None, cli_json: str | None = None) -> JsonObject`: parses JSON object strings (raising `TypeError` for non-`str` or non-object top-level JSON, `ValueError` for invalid JSON or non-finite numbers) and delegates to `merge_config_layers`.\n\nPackage `__init__.py` re-exports `JsonObject`, `JsonValue`, `merge_config_json`, `merge_config_layers`, `merge_two`, `validate_json_value`, and `validate_layer`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

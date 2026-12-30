@@ -1,0 +1,39 @@
+{
+  "id": "C07",
+  "family": "F07",
+  "kind": "code",
+  "cue": "explicit",
+  "module_count": 3,
+  "package": "c07_csv_exporter",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c07_csv_exporter/schema.py",
+      "depends_on": [],
+      "summary": "ExportError exception, header validation, and strict row normalization aligning fields to header order."
+    },
+    {
+      "ref": "M2",
+      "file": "c07_csv_exporter/formatter.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "RFC-4180 compliant in-memory CSV renderer producing header-first CSV text with proper quoting and escaping."
+    },
+    {
+      "ref": "M3",
+      "file": "c07_csv_exporter/writer.py",
+      "depends_on": [
+        "M1",
+        "M2"
+      ],
+      "summary": "Atomic UTF-8 file exporter that validates and renders completely before replacing the target file."
+    }
+  ],
+  "prompt": "实现导出器。按表头顺序生成 CSV 并用 UTF-8 写入目标文件。缺失字段写空串。额外字段使整次导出失败。",
+  "public_contract": "Package `c07_csv_exporter` provides strict schema-validated CSV formatting and atomic UTF-8 file export.\n\n1. `c07_csv_exporter.schema`:\n   - `ExportError(ValueError)`: exception raised on invalid headers, non-mapping rows, or unexpected extra fields.\n   - `ExportSchema(headers: tuple[str, ...])` (frozen dataclass): holds validated column headers and provides `normalize(row: Mapping[str, Any]) -> list[str]`.\n   - `validate_headers(headers: Sequence[str]) -> tuple[str, ...]`: rejects strings/bytes passed as sequence, empty sequences, non-str or empty/whitespace-only column names, and duplicate header names by raising `ExportError`. Returns a tuple of header strings preserving order.\n   - `normalize_row(row: Mapping[str, Any], headers: Sequence[str]) -> list[str]`: validates `row` is a Mapping and checks `headers` via `validate_headers`. If `row` contains any key not in `headers`, raises `ExportError`. Returns a list of strings in `headers` order: missing keys or `None` values map to `\"\"`, while all non-None values (including numeric zero `0`, `0.0`, and `False`) are converted via `str(value)`.\n\n2. `c07_csv_exporter.formatter`:\n   - `render_csv(headers: Sequence[str], rows: Iterable[Mapping[str, Any]]) -> str`: validates headers and all rows eagerly. Emits the header row followed by each normalized row using standard CSV quoting (`delimiter=','`, `quotechar='\"'`, `doublequote=True`, `lineterminator='\\n'`). When `rows` is empty, outputs only the header line. Raises `ExportError` if any row fails validation.\n\n3. `c07_csv_exporter.writer`:\n   - `ExportResult(path: Path, row_count: int, columns: tuple[str, ...])` (frozen dataclass).\n   - `export_csv(output_path: str | Path, headers: Sequence[str], rows: Iterable[Mapping[str, Any]]) -> ExportResult`: validates headers and renders the entire CSV payload in memory first. If any validation error occurs, raises `ExportError` without creating, truncating, or overwriting `output_path`. On success, writes UTF-8 encoded content atomically (via a temporary file in the target directory and `os.replace`) and returns `ExportResult`.\n\nTop-level `c07_csv_exporter` re-exports `ExportError`, `ExportSchema`, `validate_headers`, `normalize_row`, `render_csv`, `ExportResult`, and `export_csv`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}

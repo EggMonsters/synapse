@@ -1,0 +1,39 @@
+{
+  "id": "C15",
+  "family": "F15",
+  "kind": "fix",
+  "cue": "implicit",
+  "module_count": 3,
+  "package": "c15_ttl_store",
+  "modules": [
+    {
+      "ref": "M1",
+      "file": "c15_ttl_store/clock.py",
+      "depends_on": [],
+      "summary": "Injectable clock protocol, SystemClock, deterministic ManualClock, and expiration predicate."
+    },
+    {
+      "ref": "M2",
+      "file": "c15_ttl_store/storage.py",
+      "depends_on": [
+        "M1"
+      ],
+      "summary": "JSON snapshot persistence storing and restoring records with absolute expiration timestamps."
+    },
+    {
+      "ref": "M3",
+      "file": "c15_ttl_store/store.py",
+      "depends_on": [
+        "M1",
+        "M2"
+      ],
+      "summary": "In-memory TTL key-value store with injectable clock and consistent save/reload semantics."
+    }
+  ],
+  "prompt": "过期记录在重启后又回来了。让内存查询、落盘和恢复使用相同的绝对到期时间。允许注入时钟。",
+  "public_contract": "Package `c15_ttl_store` provides three modules:\n\n1. `c15_ttl_store.clock`:\n   - `Clock`: typing `Protocol` with method `now() -> float`.\n   - `SystemClock`: returns `time.time()`.\n   - `ManualClock(initial: float = 0.0)`: deterministic injectable clock with `now() -> float`, `advance(seconds: float) -> float` (raises `ValueError` if `seconds < 0`), and `set(timestamp: float) -> None`.\n   - `is_expired(expires_at: float | None, now: float) -> bool`: returns `False` when `expires_at is None`; otherwise returns `True` when `now >= expires_at`.\n\n2. `c15_ttl_store.storage`:\n   - `StoredRecord`: frozen dataclass with fields `key: str`, `value: Any`, and `expires_at: float | None` (absolute timestamp, or `None` for permanent entries).\n   - `save_records(path: Path | str, records: Iterable[StoredRecord], now: float) -> int`: filters out entries expired at `now`, persists remaining entries with their absolute `expires_at` timestamps as UTF-8 JSON to `path`, and returns the number of records saved.\n   - `load_records(path: Path | str, now: float) -> list[StoredRecord]`: reads JSON from `path`, discards entries expired at `now` according to their stored absolute `expires_at`, and returns active `StoredRecord` objects without modifying their `expires_at`.\n\n3. `c15_ttl_store.store`:\n   - `TTLStore(clock: Clock | None = None)`: defaults to `SystemClock()` when `clock is None`.\n     - `set(key: str, value: Any, ttl: float | None = None) -> None`: validates `ttl` (`None` for permanent; non-negative finite `int`/`float` excluding `bool`, raising `ValueError` otherwise). Computes absolute `expires_at = now + ttl` using `clock.now()`. If `ttl == 0`, the entry is immediately expired (removes any previous entry under `key` and does not retain it).\n     - `get(key: str, default: Any = None) -> Any`: returns the stored value (including `None`) if present and not expired at `clock.now()`; otherwise purges if expired and returns `default`.\n     - `exists(key: str) -> bool`: returns `True` iff `key` exists and is not expired at `clock.now()`.\n     - `delete(key: str) -> bool`: removes `key`, returning `True` iff it existed and was not expired at `clock.now()`.\n     - `keys() -> list[str]`: purges expired entries at `clock.now()` and returns active keys.\n     - `save(path: Path | str) -> int`: purges expired entries at `clock.now()` and persists active records via `save_records`.\n     - `load(path: Path | str) -> int`: replaces in-memory records with active records loaded at `clock.now()` via `load_records`, preserving their original absolute `expires_at`, and returns the count loaded.\n     - `classmethod from_file(cls, path: Path | str, clock: Clock | None = None) -> TTLStore`: instantiates a `TTLStore(clock=clock)`, loads from `path`, and returns it.\n\nPackage `__init__.py` re-exports `Clock`, `ManualClock`, `StoredRecord`, `SystemClock`, `TTLStore`, `is_expired`, `load_records`, and `save_records`.",
+  "public_test_cmd": "python -m unittest discover -s public_tests -t .",
+  "hidden_test_cmd": "python -m unittest discover -s hidden_tests -t .",
+  "min_public_tests": 3,
+  "min_hidden_tests": 6
+}
