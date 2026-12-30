@@ -938,6 +938,44 @@ class Exp004CodexReviewRegressionTests(unittest.TestCase):
             with self.assertRaises(r.ResumeMismatchError):
                 r.run_pilot_c(["C01"], dry_run=True, checkpoint_path=cp_c, resume=True)
 
+    def test_gpu_telemetry_and_failure_classification_helpers(self):
+        fake_smi = subprocess.CompletedProcess(
+            ["nvidia-smi"], 0, "NVIDIA GeForce RTX 4060 Laptop GPU, 8188, 7012, 1176, 67, 48.25\n", "",
+        )
+        with mock.patch.object(r.shutil, "which", return_value="nvidia-smi"), \
+                mock.patch.object(r.subprocess, "run", return_value=fake_smi):
+            snap = r.sample_gpu_telemetry()
+        self.assertIsNotNone(snap)
+        self.assertEqual(snap["vram_total_mib"], 8188)
+        self.assertEqual(snap["vram_used_mib"], 7012)
+        self.assertAlmostEqual(snap["temp_c"], 67.0)
+        self.assertAlmostEqual(snap["power_w"], 48.25)
+
+        b_ok = r.TaskBudget(module_count=2, max_single_output_tokens=4096)
+        self.assertEqual(
+            r.classify_delivery_failure(
+                public_passed=True, public_tests_intact=True, hidden_pass_all=True,
+                budget=b_ok, requests_log=[],
+            ),
+            "passed",
+        )
+        b_trunc = r.TaskBudget(module_count=2, max_single_output_tokens=4096)
+        b_trunc.consume(completion_tokens=4096, elapsed_s=50.0, finish_reason="length")
+        self.assertEqual(
+            r.classify_delivery_failure(
+                public_passed=False, public_tests_intact=True, hidden_pass_all=False,
+                budget=b_trunc, requests_log=[],
+            ),
+            "truncated_and_failed",
+        )
+        self.assertEqual(
+            r.classify_delivery_failure(
+                public_passed=True, public_tests_intact=True, hidden_pass_all=False,
+                budget=b_ok, requests_log=[{"role": "direct", "applied_files": ["a.py"]}],
+            ),
+            "hidden_failed",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

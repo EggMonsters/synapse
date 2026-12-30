@@ -46,6 +46,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -155,6 +156,129 @@ def sanitize_starter_source(text: str) -> str:
         line = re.sub(r"\s*#\s*defect\b.*$", "", line, flags=re.IGNORECASE)
         cleaned_lines.append(line)
     return "\n".join(cleaned_lines) + ("\n" if text.endswith("\n") else "")
+
+
+def sample_gpu_telemetry() -> dict[str, Any] | None:
+    """Sample local GPU VRAM, temperature, and power draw via nvidia-smi (best-effort, non-fatal)."""
+    smi = shutil.which("nvidia-smi")
+    if not smi and os.name != "nt":
+        wsl_smi = Path("/usr/lib/wsl/lib/nvidia-smi")
+        if wsl_smi.is_file():
+            smi = str(wsl_smi)
+    if not smi:
+        return None
+    try:
+        res = subprocess.run(
+            [smi, "--query-gpu=name,memory.total,memory.used,memory.free,temperature.gpu,power.draw", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=3, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
+    if not lines:
+        return None
+    parts = [p.strip() for p in lines[0].split(",")]
+    if len(parts) < 6:
+        return None
+
+    def _opt_int(val: str) -> int | None:
+        try:
+            return int(round(float(val)))
+        except ValueError:
+            return None
+
+    def _opt_float(val: str) -> float | None:
+        try:
+            v = float(val)
+            return round(v, 2) if math.isfinite(v) else None
+        except ValueError:
+            return None
+
+    return {
+        "gpu_name": parts[0],
+        "vram_total_mib": _opt_int(parts[1]),
+        "vram_used_mib": _opt_int(parts[2]),
+        "vram_free_mib": _opt_int(parts[3]),
+        "temp_c": _opt_float(parts[4]),
+        "power_w": _opt_float(parts[5]),
+    }
+
+
+def probe_local_engine_metadata(provider: dict[str, Any] | None) -> dict[str, Any]:
+    """Query sanitized engine metadata (/health and /v1/models) from a local loopback endpoint."""
+    if not provider:
+        return {}
+    url = str(provider.get("url") or "").rstrip("/")
+    if not url or not providers.is_loopback_url(url):
+        return {}
+    root_url = url[:-3] if url.endswith("/v1") else url
+    meta: dict[str, Any] = {}
+    try:
+        with urllib.request.urlopen(root_url + "/health", timeout=2) as resp:
+            h = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if isinstance(h, dict):
+            for dst, src in (
+                ("engine_brand", "brand_name"),
+                ("engine_version", "version"),
+                ("model", "model"),
+                ("model_display", "model_display"),
+                ("kv_label", "kv_label"),
+                ("kv_mb", "kv_mb"),
+                ("spec_label", "spec_label"),
+                ("gpu_name", "gpu_name"),
+                ("gpu_memory_used_gb", "gpu_memory_used_gb"),
+                ("gpu_memory_total_gb", "gpu_memory_total_gb"),
+                ("max_seq", "max_seq"),
+                ("last_decode_tok_s", "last_decode_tok_s"),
+            ):
+                if src in h and h[src] is not None:
+                    meta[dst] = h[src]
+    except Exception:
+        pass
+    try:
+        with urllib.request.urlopen(url + "/models", timeout=2) as resp:
+            mdata = json.loads(resp.read().decode("utf-8", errors="replace"))
+        items = mdata.get("data") if isinstance(mdata, dict) else None
+        if isinstance(items, list) and items and isinstance(items[0], dict):
+            cw = items[0].get("context_window") or items[0].get("context_length") or items[0].get("max_model_len")
+            if cw is not None:
+                meta["context_window"] = cw
+    except Exception:
+        pass
+    return meta
+
+
+def classify_delivery_failure(
+    *,
+    public_passed: bool | None,
+    public_tests_intact: bool,
+    hidden_pass_all: bool | None,
+    budget: TaskBudget,
+    requests_log: list[dict[str, Any]],
+    exec_mode: str = "sandbox",
+) -> str:
+    """Assign a deterministic, auditable failure classification for a completed delivery."""
+    if exec_mode == "export_only":
+        return "export_only"
+    if not public_tests_intact:
+        return "public_tests_tampered"
+    if hidden_pass_all:
+        return "passed"
+    if budget.truncations > 0:
+        return "truncated_and_failed"
+    if not public_passed:
+        if any(req.get("unclosed") for req in requests_log):
+            return "unclosed_code_block"
+        if requests_log and all(not req.get("applied_files") for req in requests_log if req.get("role") != "planner"):
+            return "parse_or_format_failed"
+        if any(req.get("l1_ok") is False for req in requests_log):
+            return "l1_gate_failed"
+        if budget.exhausted:
+            return "budget_exhausted_public_failed"
+        return "public_failed"
+    return "hidden_failed"
 
 
 # ---------------------------------------------------------------------------
@@ -2252,6 +2376,9 @@ def run_single_c_delivery(
                 "requests": requests_log,
             }
 
+        delivery_t0 = time.monotonic()
+        gpu_before = sample_gpu_telemetry() if not is_remote else None
+
         def _invoke(msgs: list[dict[str, str]], role: str, *, step: str | None = None) -> tuple[dict[str, Any], dict[str, Any], float]:
             cap = budget.next_cap()
             est_pt = estimate_messages_max_prompt_tokens(msgs)
@@ -2280,7 +2407,10 @@ def run_single_c_delivery(
             elapsed = time.monotonic() - t0
             usage = extract_strict_usage(resp)
             finish_reason = (resp["choices"][0].get("finish_reason") or "")
-            budget.consume(completion_tokens=int(usage["completion_tokens"] or 0), elapsed_s=elapsed, finish_reason=finish_reason)
+            comp_tok = int(usage["completion_tokens"] or 0)
+            tok_per_s = round(comp_tok / elapsed, 2) if (elapsed > 0 and comp_tok > 0) else 0.0
+            gpu_snap = sample_gpu_telemetry() if not is_remote else None
+            budget.consume(completion_tokens=comp_tok, elapsed_s=elapsed, finish_reason=finish_reason)
             step_cost = delivery_cost.record(usage, role=role, est_prompt_tokens=est_pt, max_output_tokens=cap)
             if shared_cost is not None:
                 shared_cost.record(usage, role=role, est_prompt_tokens=est_pt, max_output_tokens=cap)
@@ -2293,6 +2423,8 @@ def run_single_c_delivery(
                 "cap": cap,
                 "finish_reason": finish_reason,
                 "elapsed_s": round(elapsed, 3),
+                "tok_per_s": tok_per_s,
+                **({"gpu": gpu_snap} if gpu_snap is not None else {}),
                 "dry_run": False,
                 "eval_status": "pending",
                 "retry_events": retry_events,
@@ -2434,6 +2566,25 @@ def run_single_c_delivery(
                                 break
                         mod_feedback = "\n".join(parse_errs + (l1.get("errors") or [])) + "\n" + pub_res["tail"]
 
+            def _summarize_telemetry() -> dict[str, Any]:
+                gpu_after = sample_gpu_telemetry() if not is_remote else None
+                snaps = [g for g in ([gpu_before] + [req.get("gpu") for req in requests_log] + [gpu_after]) if isinstance(g, dict)]
+                vram_vals = [g["vram_used_mib"] for g in snaps if g.get("vram_used_mib") is not None]
+                temp_vals = [g["temp_c"] for g in snaps if g.get("temp_c") is not None]
+                pow_vals = [g["power_w"] for g in snaps if g.get("power_w") is not None]
+                tot_comp = sum(int(req.get("completion_tokens") or 0) for req in requests_log if not req.get("failed_only"))
+                tot_gen_s = sum(float(req.get("elapsed_s") or 0.0) for req in requests_log if not req.get("failed_only"))
+                return {
+                    "delivery_wall_s": round(time.monotonic() - delivery_t0, 3),
+                    "avg_tok_per_s": round(tot_comp / tot_gen_s, 2) if (tot_gen_s > 0 and tot_comp > 0) else 0.0,
+                    "truncation_count": budget.truncations,
+                    "vram_peak_mib": max(vram_vals) if vram_vals else None,
+                    "gpu_temp_peak_c": max(temp_vals) if temp_vals else None,
+                    "gpu_power_peak_w": max(pow_vals) if pow_vals else None,
+                    "gpu_before": gpu_before,
+                    "gpu_after": gpu_after,
+                }
+
             pub_intact = sha256_file(work_dir / "public_tests" / "test_public.py") == pub_sha_before
             if exec_mode == "export_only":
                 exp_root = Path(export_dir) if export_dir else (ROOT / ".synapse" / "exp004_exports")
@@ -2471,7 +2622,9 @@ def run_single_c_delivery(
                     "hidden_returncode": None,
                     "hidden_failed_tests": [],
                     "hidden_tail": "",
+                    "failure_reason": "export_only",
                     "first_complete_passed": None,
+                    **_summarize_telemetry(),
                     "budget": budget.to_dict(),
                     "cost": delivery_cost.to_dict(),
                     "requests": requests_log,
@@ -2480,6 +2633,15 @@ def run_single_c_delivery(
             shutil.copytree(pdir / "hidden_tests", work_dir / "hidden_tests")
             hid_res = _run_unittest_in_dir(
                 work_dir, "hidden_tests", exec_mode=exec_mode, docker_image=docker_image,
+            )
+            hid_pass = hid_res["ok"] and pub_intact
+            failure_reason = classify_delivery_failure(
+                public_passed=public_passed,
+                public_tests_intact=pub_intact,
+                hidden_pass_all=hid_pass,
+                budget=budget,
+                requests_log=requests_log,
+                exec_mode=exec_mode,
             )
             return {
                 "problem": problem_id,
@@ -2493,12 +2655,14 @@ def run_single_c_delivery(
                 "effort": effort,
                 "public_passed": public_passed,
                 "public_tests_intact": pub_intact,
-                "hidden_pass_all": hid_res["ok"] and pub_intact,
+                "hidden_pass_all": hid_pass,
                 "hidden_ran": hid_res["ran"],
                 "hidden_returncode": hid_res["returncode"],
                 "hidden_failed_tests": hid_res.get("failed_tests") or [],
                 "hidden_tail": "" if hid_res["ok"] else hid_res.get("tail", ""),
+                "failure_reason": failure_reason,
                 "first_complete_passed": first_complete_passed,
+                **_summarize_telemetry(),
                 "budget": budget.to_dict(),
                 "cost": delivery_cost.to_dict(),
                 "requests": requests_log,
@@ -2660,6 +2824,14 @@ def run_pilot_c(
     if _validate_only:
         return {}
 
+    run_meta = {
+        "git_sha": git_head_sha(),
+        "dry_run": bool(dry_run),
+        "single_output_cap": effective_single_cap,
+        "engine_metadata": probe_local_engine_metadata(provider) if (not dry_run and not is_remote) else {},
+        "gpu_initial": sample_gpu_telemetry() if (not dry_run and not is_remote) else None,
+    }
+
     stopped_by_budget = False
     stopped_by_sandbox = False
     infra_errors: list[str] = []
@@ -2674,6 +2846,7 @@ def run_pilot_c(
             "experiment": exp_name,
             "protocol_version": PROTOCOL_VERSION,
             "checkpoint_meta": checkpoint_meta,
+            "run_meta": run_meta,
             "timestamp": utc_now(),
             "dry_run": dry_run,
             "execution_mode": exec_mode,
@@ -2704,11 +2877,15 @@ def run_pilot_c(
                 deliveries.append(res)
                 done_keys.add((pid, arm))
                 if not dry_run:
+                    vram_str = f" vram={res.get('vram_peak_mib')}MiB" if res.get("vram_peak_mib") is not None else ""
+                    temp_str = f" temp={res.get('gpu_temp_peak_c')}C" if res.get("gpu_temp_peak_c") is not None else ""
                     print(
                         f"[{exp_name} {len(deliveries)}/{total_planned}] {pid} {arm} | "
                         f"hidden={res.get('hidden_pass_all')} ({res.get('hidden_ran')}) "
-                        f"pub={res.get('public_passed')} calls={res['budget']['calls_used']} "
-                        f"tok={res['budget']['output_tokens_used']} "
+                        f"pub={res.get('public_passed')} reason={res.get('failure_reason')} "
+                        f"calls={res['budget']['calls_used']} tok={res['budget']['output_tokens_used']} "
+                        f"trunc={res.get('truncation_count')} wall={res.get('delivery_wall_s')}s "
+                        f"tps={res.get('avg_tok_per_s')}{vram_str}{temp_str} "
                         f"cost=${res['cost']['peak_usd']} cum=${cost.peak_usd:.4f}",
                         file=sys.stderr, flush=True,
                     )
@@ -2817,6 +2994,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--problems", default="", help="逗号分隔编码题号（如 C01,C11）")
     parser.add_argument("--probes", default="", help="逗号分隔只读探针（如 LOG,FLOW 或 R01,R02）")
     parser.add_argument("--arms", default="C001,C101", help="EXP-004-C 实验组列表（默认 C001,C101）")
+    parser.add_argument("--exp-name", default="", help="可选：覆盖 --pilot-c 实验名称（如 EXP-004-L）")
     parser.add_argument("--worker", default="local", help="生成 Worker ID（本机或云端端点 ID）")
     parser.add_argument("--judge", default="jev", help="本机回环决策端点 ID（默认 jev）")
     parser.add_argument("--data-dir", default="", help="可选：覆盖 Synapse 数据目录（在 worktree 中指向主仓 .synapse）")
@@ -2905,11 +3083,12 @@ def main(argv: list[str] | None = None) -> int:
             max_single_tokens=single_cap, exec_mode=args.exec_mode, export_dir=export_dir,
             docker_image=args.docker_image,
         )
+        c_exp_name = args.exp_name.strip() or "EXP-004-C"
         pilots = {
             "pilot_r": (run_pilot_r, probe_ids, dict(judge_id=args.judge)),
             "pilot_k": (run_pilot_k, pids or ["C01", "C02"], {}),
             "pilot_c": (run_pilot_c, pids or ["C01", "C11"],
-                        dict(delivery_options, arms_pair=arms_tuple, judge_id=args.judge)),
+                        dict(delivery_options, arms_pair=arms_tuple, judge_id=args.judge, exp_name=c_exp_name)),
             "pilot_ds": (run_pilot_ds, pids or ["C01", "C11"], delivery_options),
         }
         if combined_resume:
