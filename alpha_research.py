@@ -1,7 +1,7 @@
 """Offline Alpha Testing Telemetry Exporter & Researcher Mode Analysis Store.
 
 Pure Python 3.12 stdlib + SQLite + zipfile ONLY.
-100% offline: zero network or automatic upload code.
+Alpha packages are created and imported locally without network access.
 
 Design invariants:
 - Tester identity uses a random anonymous UUIDv4 (`install_id`), never hardware
@@ -439,38 +439,6 @@ def _parse_bool(val, default: bool = True) -> bool:
     return default
 
 
-DEFAULT_UPLOAD_URL = ""
-
-
-def validate_upload_url(url: str) -> str:
-    """Validate optional manual upload URL (HTTPS mandatory for non-loopback hosts)."""
-    from urllib.parse import urlsplit
-    import ipaddress
-
-    if not isinstance(url, str):
-        raise ValueError("upload_url 必须是字符串")
-    cleaned = url.strip()
-    if not cleaned:
-        return ""
-    if len(cleaned) > 512 or any(ord(c) < 32 for c in cleaned):
-        raise ValueError("upload_url 格式无效或超长")
-    parsed = urlsplit(cleaned)
-    host = (parsed.hostname or "").strip().lower()
-    if not host or parsed.username is not None or parsed.password is not None or parsed.fragment:
-        raise ValueError("upload_url 必须为合法 URL 且不得包含内嵌凭据")
-    is_loopback = host == "localhost"
-    if not is_loopback:
-        try:
-            is_loopback = ipaddress.ip_address(host).is_loopback
-        except ValueError:
-            is_loopback = False
-    if parsed.scheme == "https":
-        return cleaned
-    if parsed.scheme == "http" and is_loopback:
-        return cleaned
-    raise ValueError("远端上传地址必须使用 HTTPS（仅本机回环测试允许 HTTP）")
-
-
 def init_alpha(db: sqlite3.Connection) -> dict:
     """Create `alpha_meta` table and seed anonymous random `install_id` (idempotent)."""
     db.execute("""
@@ -489,7 +457,6 @@ def init_alpha(db: sqlite3.Connection) -> dict:
         ("tester_alias", ""),
         ("collection_enabled", "1"),
         ("last_export_ts", ""),
-        ("upload_url", DEFAULT_UPLOAD_URL),
     )
     for k, v in defaults:
         db.execute(
@@ -507,7 +474,6 @@ def _read_alpha_settings(db: sqlite3.Connection) -> dict:
         "tester_alias": kv.get("tester_alias", ""),
         "collection_enabled": _parse_bool(kv.get("collection_enabled", "1"), default=True),
         "last_export_ts": kv.get("last_export_ts", ""),
-        "upload_url": kv.get("upload_url") or DEFAULT_UPLOAD_URL,
     }
 
 
@@ -563,14 +529,6 @@ def set_alpha_settings(db: sqlite3.Connection, patch: dict) -> dict:
         db.execute(
             "INSERT OR REPLACE INTO alpha_meta (key, value) VALUES ('last_export_ts', ?)",
             (clean_ts,),
-        )
-
-    if "upload_url" in patch:
-        raw_url = patch["upload_url"]
-        clean_url = DEFAULT_UPLOAD_URL if raw_url in (None, "") else validate_upload_url(raw_url)
-        db.execute(
-            "INSERT OR REPLACE INTO alpha_meta (key, value) VALUES ('upload_url', ?)",
-            (clean_url,),
         )
 
     return _read_alpha_settings(db)
@@ -1373,113 +1331,6 @@ def export_zip_package(
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     filename = f"synapse-alpha-{install_id[:8]}-{stamp}.zip"
     return filename, zip_bytes, manifest
-
-
-def upload_zip_package(
-    db: sqlite3.Connection,
-    *,
-    upload_url: str | None = None,
-    upload_token: str = "",
-    explicit_consent: bool = False,
-    categories=None,
-    project=None,
-    days=None,
-    experiment=None,
-    incremental: bool = False,
-    mark_exported: bool = True,
-    timeout: float = 30.0,
-) -> dict:
-    """Explicit-consent manual HTTPS upload of a sanitized Alpha ZIP package.
-
-    Never called automatically. Only advances the incremental watermark AFTER the
-    remote server confirms HTTP 2xx and `ok: true`.
-    """
-    from urllib.error import HTTPError, URLError
-    from urllib.request import ProxyHandler, Request, build_opener
-
-    if explicit_consent is not True:
-        raise ValueError("上传前必须获得测试者明确同意（explicit_consent=True），系统禁止自动上传")
-
-    settings = get_alpha_settings(db)
-    target_url = validate_upload_url(upload_url if upload_url is not None else settings.get("upload_url", DEFAULT_UPLOAD_URL))
-    if not target_url:
-        raise ValueError("请指定有效的 HTTPS 上传地址（例如 https://example.com/api/v1/upload）")
-
-    if upload_token and (not isinstance(upload_token, str) or any(ord(c) < 32 for c in upload_token)):
-        raise ValueError("upload_token 格式无效")
-
-    # Build ZIP without advancing watermark yet so failed uploads never lose incremental records
-    filename, zip_bytes, manifest = export_zip_package(
-        db,
-        categories=categories,
-        project=project,
-        days=days,
-        experiment=experiment,
-        incremental=incremental,
-        mark_exported=False,
-    )
-    if len(zip_bytes) > 25 * 1024 * 1024:
-        raise ValueError("脱敏实验包超过 25 MB 上限，请按时间或项目分批导出上传")
-
-    headers = {
-        "Content-Type": "application/zip",
-        "Accept": "application/json",
-        "User-Agent": f"Synapse-Alpha/{FRAMEWORK_VERSION}",
-        "X-Synapse-Filename": filename,
-        "X-Synapse-Schema": SCHEMA_VERSION,
-        "X-Synapse-Package-Id": manifest["package_id"],
-    }
-    token_clean = (upload_token or "").strip()
-    if token_clean:
-        headers["Authorization"] = f"Bearer {token_clean}"
-
-    req = Request(target_url, data=zip_bytes, headers=headers, method="POST")
-    # For loopback tests bypass system proxy; for external HTTPS honor default opener
-    is_local_target = target_url.startswith(("http://127.0.0.1", "http://localhost", "https://127.0.0.1", "https://localhost"))
-    opener = build_opener(ProxyHandler({})) if is_local_target else build_opener()
-    try:
-        with opener.open(req, timeout=float(timeout)) as resp:
-            status_code = int(resp.status)
-            raw_body = resp.read(65536).decode("utf-8", "replace")
-    except HTTPError as exc:
-        err_body = exc.read(4096).decode("utf-8", "replace").strip()
-        detail = err_body
-        try:
-            parsed_err = json.loads(err_body)
-            if isinstance(parsed_err, dict) and parsed_err.get("error"):
-                detail = str(parsed_err["error"])
-        except Exception:
-            pass
-        raise ValueError(f"上传被服务器拒绝 (HTTP {exc.code})：{detail or exc.reason}") from exc
-    except (URLError, TimeoutError, OSError) as exc:
-        reason = getattr(exc, "reason", exc)
-        raise ValueError(f"无法连接上传服务器 ({target_url})：{reason}") from exc
-
-    try:
-        server_resp = json.loads(raw_body) if raw_body.strip() else {}
-    except json.JSONDecodeError:
-        server_resp = {"raw": raw_body[:400]}
-
-    if not isinstance(server_resp, dict) or not server_resp.get("ok", status_code in (200, 201)):
-        raise ValueError(f"上传服务器返回异常：{server_resp}")
-
-    if incremental and mark_exported:
-        watermark = manifest.get("created") or now()
-        db.execute(
-            "INSERT OR REPLACE INTO alpha_meta (key, value) VALUES ('last_export_ts', ?)",
-            (watermark,),
-        )
-
-    return {
-        "ok": True,
-        "status_code": status_code,
-        "upload_url": target_url,
-        "filename": filename,
-        "bytes": len(zip_bytes),
-        "package_id": manifest["package_id"],
-        "counts": manifest["counts"],
-        "server_response": server_resp,
-    }
 
 
 # ---------------------------------------------------------------------------

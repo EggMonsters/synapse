@@ -803,8 +803,6 @@ def _cmd_alpha(args: argparse.Namespace, base_url: str) -> tuple[int, dict[str, 
         patch: dict[str, Any] = {}
         if args.alias is not None:
             patch["tester_alias"] = args.alias
-        if getattr(args, "upload_url", None) is not None:
-            patch["upload_url"] = args.upload_url
         if args.enable:
             patch["collection_enabled"] = True
         elif args.disable:
@@ -825,15 +823,6 @@ def _cmd_alpha(args: argparse.Namespace, base_url: str) -> tuple[int, dict[str, 
         body["experiment"] = args.experiment
     if action == "preview":
         return 0, api_request(base_url, "/api/alpha/preview", body)
-    if action == "upload":
-        if not args.confirm:
-            raise ClientError("必须显式传入 --confirm 表示同意手动上传脱敏实验包（先运行 alpha preview 核对内容）")
-        body["explicit_consent"] = True
-        if args.upload_url:
-            body["upload_url"] = args.upload_url
-        if args.token:
-            body["upload_token"] = args.token
-        return 0, api_request(base_url, "/api/alpha/upload", body, timeout=45.0)
     if action == "export":
         url = base_url.rstrip("/") + "/api/alpha/export"
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -1112,17 +1101,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_solve.add_argument("--poll", type=float, default=1.5, help="轮询间隔秒数（默认 1.5）")
 
-    p_alpha = sub.add_parser("alpha", help="Alpha 测试者离线脱敏实验包管理（零自动上传）")
+    p_alpha = sub.add_parser("alpha", help="Alpha 测试者离线脱敏实验包管理")
     alpha_sub = p_alpha.add_subparsers(dest="alpha_action")
     p_alpha_set = alpha_sub.add_parser("settings", help="查看或修改匿名测试者设置")
     p_alpha_set.add_argument("--alias", help="可选匿名测试者别名")
-    p_alpha_set.add_argument("--upload-url", dest="upload_url", help="可选手动上传 HTTPS 地址（默认留空，需显式配置）")
     p_alpha_set.add_argument("--enable", action="store_true", help="启用本机遥测采集")
     p_alpha_set.add_argument("--disable", action="store_true", help="关闭本机遥测采集")
     for sub_name, sub_help in (
         ("preview", "预览待导出的脱敏记录计数与样例"),
         ("export", "导出脱敏 ZIP 实验包"),
-        ("upload", "经明确同意后手动上传脱敏 ZIP 实验包至研究服务器（默认留空，需显式配置）"),
     ):
         p_a = alpha_sub.add_parser(sub_name, help=sub_help)
         p_a.add_argument("--categories", help="逗号分隔类别（summary,tasks,attempts,telemetry,experiments,escalations）")
@@ -1132,10 +1119,6 @@ def build_parser() -> argparse.ArgumentParser:
         p_a.add_argument("--incremental", action="store_true", help="仅导出自上次导出以来的新增记录")
         if sub_name == "export":
             p_a.add_argument("--out", help="输出 ZIP 文件路径")
-        if sub_name == "upload":
-            p_a.add_argument("--confirm", action="store_true", help="显式确认已预览脱敏内容并同意本次手动上传")
-            p_a.add_argument("--upload-url", dest="upload_url", help="覆盖上传 HTTPS 地址（默认读取设置）")
-            p_a.add_argument("--token", help="可选 Alpha 邀请上传令牌（Bearer）")
     p_alpha_clr = alpha_sub.add_parser("clear", help="删除本机已采集遥测数据（不删任务历史）")
     p_alpha_clr.add_argument("--include-experiments", action="store_true", help="同时清空 experiments 表")
 

@@ -396,22 +396,6 @@ class Handler(BaseHTTPRequestHandler):
                             mime="application/zip",
                             headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
                         )
-                    if path == "/api/alpha/upload":
-                        import alpha_research
-                        with engine.connect(True) as db:
-                            res = alpha_research.upload_zip_package(
-                                db,
-                                upload_url=data.get("upload_url"),
-                                upload_token=str(data.get("upload_token") or ""),
-                                explicit_consent=data.get("explicit_consent") is True,
-                                categories=data.get("categories"),
-                                project=data.get("project") or None,
-                                days=data.get("days"),
-                                experiment=data.get("experiment") or None,
-                                incremental=bool(data.get("incremental", False)),
-                                mark_exported=bool(data.get("mark_exported", True)),
-                            )
-                        return self.send(200, res)
                     if path == "/api/research/import":
                         import base64
                         import binascii

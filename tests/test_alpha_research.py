@@ -475,6 +475,7 @@ class AlphaResearchHttpApiTests(unittest.TestCase):
     def test_http_alpha_export_and_research_import_roundtrip(self):
         import base64
         import threading
+        from urllib.error import HTTPError
         from urllib.request import Request, build_opener, ProxyHandler
         import engine as eng_mod
         import synapse
@@ -507,6 +508,9 @@ class AlphaResearchHttpApiTests(unittest.TestCase):
                 st, ct, body = call("/research.js")
                 self.assertEqual(st, 200)
                 self.assertIn("SynapseResearch", body.decode("utf-8"))
+                self.assertIn(b"/api/alpha/export", body)
+                self.assertNotIn(b"/api/alpha/upload", body)
+                self.assertNotIn(b"upload_url", body)
                 st, ct, body = call("/research.css")
                 self.assertEqual(st, 200)
                 self.assertIn(".rs-root", body.decode("utf-8"))
@@ -517,6 +521,11 @@ class AlphaResearchHttpApiTests(unittest.TestCase):
                 s0 = json.loads(raw)
                 self.assertIn("install_id", s0)
                 self.assertIn("hardware", s0)
+                self.assertNotIn("upload_url", s0)
+                with self.assertRaises(HTTPError) as removed:
+                    call("/api/alpha/upload", {})
+                self.assertEqual(removed.exception.code, 404)
+                removed.exception.close()
                 st, _, raw = call("/api/alpha/settings", {"tester_alias": "tester-alpha", "collection_enabled": True})
                 self.assertEqual(json.loads(raw)["tester_alias"], "tester-alpha")
 

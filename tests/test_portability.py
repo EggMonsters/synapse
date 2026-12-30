@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import alpha_research as ar
+import client
 import experiment_exp003_deepseek as exp
 import models
 import providers
@@ -82,27 +83,32 @@ class ModelSelectionTests(unittest.TestCase):
         self.assertEqual(info["context"], 16384)
 
 
-class UploadDefaultsTests(unittest.TestCase):
+class OfflineAlphaTests(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
 
     def tearDown(self):
         self.db.close()
 
-    def test_init_alpha_defaults_upload_url_to_empty_string(self):
-        result = ar.init_alpha(self.db)
-        self.assertEqual(result["upload_url"], "")
+    def test_settings_do_not_create_or_save_an_endpoint(self):
+        settings = ar.set_alpha_settings(self.db, {"upload_url": "https://example.invalid"})
+        self.assertNotIn("upload_url", settings)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM alpha_meta WHERE key='upload_url'").fetchone())
 
-    def test_set_alpha_settings_preserves_non_empty_upload_url(self):
-        url = "https://example.com/upload"
-        ar.set_alpha_settings(self.db, {"upload_url": url})
-        self.assertEqual(ar.init_alpha(self.db)["upload_url"], url)
+    def test_legacy_endpoint_is_ignored_without_resetting_local_settings(self):
+        original = ar.set_alpha_settings(self.db, {"tester_alias": "local", "collection_enabled": False})
+        self.db.execute("INSERT INTO alpha_meta VALUES ('upload_url', 'https://example.invalid')")
+        self.assertEqual(ar.init_alpha(self.db), original)
+        self.assertEqual(ar.get_alpha_settings(self.db), original)
+        self.assertNotIn("upload_url", original)
 
-    def test_set_alpha_settings_with_empty_upload_url_clears_it(self):
-        url = "https://example.com/upload"
-        ar.set_alpha_settings(self.db, {"upload_url": url})
-        ar.set_alpha_settings(self.db, {"upload_url": ""})
-        self.assertEqual(ar.init_alpha(self.db)["upload_url"], "")
+    def test_cli_rejects_removed_command_and_setting(self):
+        parser = client.build_parser()
+        for args in (["alpha", "upload"],
+                     ["alpha", "settings", "--upload-url", "https://example.invalid"]):
+            with self.subTest(args=args), patch("sys.stderr"), self.assertRaises(SystemExit) as exc:
+                parser.parse_args(args)
+            self.assertEqual(exc.exception.code, 2)
 
 
 class PricingTests(unittest.TestCase):

@@ -198,13 +198,8 @@
       const expF = field('实验名', expIn);
       const previewBtn = btn('预览脱敏数据', null);
       const exportBtn = btn('下载脱敏 ZIP 实验包', null, 'is-primary');
-      const uploadUrlIn = el('input', { type: 'url', cls: 'rs-input', placeholder: 'https://example.com/api/v1/upload', value: '', autocomplete: 'off' });
-      const uploadTokenIn = el('input', { type: 'password', cls: 'rs-input', placeholder: '选填：研究者提供的 Alpha 上传邀请码', autocomplete: 'off' });
-      const consentIn = el('input', { type: 'checkbox' });
-      const uploadBtn = btn('手动上传脱敏 ZIP 至服务器', null, 'is-primary', { disabled: true });
       const previewOut = el('div', { cls: 'rs-preview', 'aria-live': 'polite' });
       let installId = '';
-      consentIn.addEventListener('change', () => { uploadBtn.disabled = !consentIn.checked; });
 
       function syncScope() {
         const s = scopeSel.value;
@@ -220,7 +215,6 @@
         idOut.textContent = installId || NA;
         enabledIn.checked = s.collection_enabled !== false;
         if (document.activeElement !== aliasIn) aliasIn.value = s.tester_alias || '';
-        if (document.activeElement !== uploadUrlIn) uploadUrlIn.value = s.upload_url || '';
         lastExport.textContent = s.last_export_ts ? `上次导出：${s.last_export_ts}` : '尚未导出过';
         const hw = isObj(s.hardware) ? s.hardware : {};
         hwOut.replaceChildren(Object.keys(hw).length ? kvGrid(hw) : el('p', { cls: 'rs-muted', text: NA }));
@@ -276,8 +270,7 @@
       saveBtn.addEventListener('click', busyWrap(status, [saveBtn], async () => {
         applySettings(await api('/api/alpha/settings', {
           tester_alias: aliasIn.value.trim(),
-          collection_enabled: enabledIn.checked,
-          upload_url: uploadUrlIn.value.trim()
+          collection_enabled: enabledIn.checked
         }));
         setStatus(status, 'ok', '设置已保存');
       }));
@@ -327,29 +320,12 @@
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 10000);
-        setStatus(status, 'ok', `已生成 ${name}（${fmtBytes(blob.size)}）。请通过你选择的渠道手动发送给研究者。`);
-        await load();
-      }));
-      uploadBtn.addEventListener('click', busyWrap(status, [previewBtn, exportBtn, uploadBtn], async () => {
-        if (!consentIn.checked) throw new Error('请先勾选同意手动上传确认框');
-        const body = buildFilter();
-        if (!uploadUrlIn.value.trim()) throw new Error('请先填写研究服务器 HTTPS 地址');
-        body.explicit_consent = true;
-        body.upload_url = uploadUrlIn.value.trim();
-        if (uploadTokenIn.value.trim()) body.upload_token = uploadTokenIn.value.trim();
-        setStatus(status, 'info', `正在上传脱敏实验包至 ${body.upload_url}…`);
-        const r = await api('/api/alpha/upload', body);
-        const srv = r.server_response || {};
-        const ins = srv.inserted_records != null ? `，服务器入库 ${srv.inserted_records} 条` : '';
-        const dup = srv.duplicate_package ? '（该实验包此前已上传，服务端自动去重跳过）' : '';
-        consentIn.checked = false;
-        uploadBtn.disabled = true;
-        setStatus(status, 'ok', `上传成功：${r.filename}（${fmtBytes(r.bytes)}${ins}）${dup}`);
+        setStatus(status, 'ok', `已生成 ${name}（${fmtBytes(blob.size)}）。请在分享前检查包内文件。`);
         await load();
       }));
 
       const panel = el('div', { cls: 'rs-panel-inner' },
-        el('div', { cls: 'rs-banner is-info' }, '默认完全离线、绝不自动后台上传。支持下载 ZIP 自行分享，或经本人明确勾选同意后手动上传至自建 HTTPS 研究服务器。'),
+        el('div', { cls: 'rs-banner is-info' }, '实验数据保存在本机。下载脱敏 ZIP 后，由你决定是否与研究者分享。'),
         status,
         card('匿名身份与采集设置', '安装 ID 为随机生成的匿名标识，不含硬件序列号、MAC、用户名或主机名。',
           el('div', { cls: 'rs-row' }, el('span', { cls: 'rs-label', text: '匿名安装 ID' }), idOut, lastExport),
@@ -359,18 +335,11 @@
             el('div', { cls: 'rs-field' }, el('span', { cls: 'rs-label', text: '遥测采集' }),
               el('label', { cls: 'rs-check' }, enabledIn, '启用本机遥测采集（仅写入本机数据库）'))),
           el('div', { cls: 'rs-actions' }, saveBtn, clearBtn)),
-        card('导出范围与分享方式', '先预览脱敏内容，再选择「离线下载 ZIP」或「手动 HTTPS 上传」。',
+        card('离线导出实验包', '选择数据类别和范围，预览脱敏内容后下载 ZIP。',
           el('fieldset', { cls: 'rs-fieldset' }, el('legend', { cls: 'rs-label', text: '数据类别' }),
             el('div', { cls: 'rs-checks' }, ...catBoxes.map((c) => el('label', { cls: 'rs-check' }, c.input, c.t)))),
           el('div', { cls: 'rs-form-grid' }, field('范围', scopeSel), daysF, projF, expF),
-          el('div', { cls: 'rs-actions' }, previewBtn, exportBtn),
-          el('div', { cls: 'rs-sub' },
-            el('h4', { cls: 'rs-sub-title', text: '手动 HTTPS 上传至自建研究服务器（可选）' }),
-            el('div', { cls: 'rs-form-grid' },
-              field('上传地址（仅限 HTTPS）', uploadUrlIn, '默认留空，仅填写你信任的收集端地址'),
-              field('上传邀请码（选填，不落盘）', uploadTokenIn, '若服务端开启了 ALPHA_UPLOAD_TOKEN，请填写此处')),
-            el('label', { cls: 'rs-check' }, consentIn, '我已预览上方脱敏数据，明确同意本次手动上传至上述 HTTPS 服务器（绝不自动上传）'),
-            el('div', { cls: 'rs-actions' }, uploadBtn))),
+          el('div', { cls: 'rs-actions' }, previewBtn, exportBtn)),
         previewOut);
       return { panel, load };
     })();
