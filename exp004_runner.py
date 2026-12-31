@@ -34,6 +34,7 @@ Safety guarantees:
 from __future__ import annotations
 
 import argparse
+import copy
 import csv
 import hashlib
 import json
@@ -139,6 +140,57 @@ def git_head_sha(repo_dir: Path = ROOT) -> str:
         return "unknown"
 
 
+def runner_script_sha256(script_path: Path | None = None) -> str:
+    """Return a short SHA-256 digest of the runner script for provenance when git_sha is unavailable."""
+    target = script_path or Path(__file__).resolve()
+    try:
+        return sha256_file(target)[:24]
+    except OSError:
+        return "unknown"
+
+
+_ENGINE_COMPAT_KEYS = (
+    "engine_brand",
+    "engine_version",
+    "model",
+    "context_window",
+    "max_seq",
+    "kv_label",
+    "spec_label",
+)
+
+
+def _engine_compat_fingerprint(engine_meta: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(engine_meta, dict):
+        return {}
+    return {
+        k: engine_meta[k]
+        for k in _ENGINE_COMPAT_KEYS
+        if engine_meta.get(k) is not None and engine_meta.get(k) != ""
+    }
+
+
+def _check_resume_engine_compat(
+    prev_run_meta: dict[str, Any] | None,
+    current_engine_meta: dict[str, Any] | None,
+    cp_file: Path,
+) -> None:
+    """Reject resuming a local run if critical engine/model metadata changed incompatibly."""
+    if not isinstance(prev_run_meta, dict):
+        return
+    prev_eng = _engine_compat_fingerprint(prev_run_meta.get("engine_metadata"))
+    cur_eng = _engine_compat_fingerprint(current_engine_meta)
+    if prev_eng == cur_eng:
+        return
+    mismatches: list[str] = []
+    for key in sorted(set(prev_eng.keys()) | set(cur_eng.keys())):
+        if prev_eng.get(key) != cur_eng.get(key):
+            mismatches.append(f"{key}: checkpoint={prev_eng.get(key)!r} != current={cur_eng.get(key)!r}")
+    raise ResumeMismatchError(
+        f"检查点 {cp_file} 本机引擎配置不兼容，已拒绝续跑并保留原文件：" + "; ".join(mismatches)
+    )
+
+
 def load_tasks_csv(path: Path = TASKS_CSV) -> list[dict[str, str]]:
     with path.open("r", encoding="utf-8-sig", newline="") as f:
         return list(csv.DictReader(f))
@@ -170,9 +222,9 @@ def sample_gpu_telemetry() -> dict[str, Any] | None:
     try:
         res = subprocess.run(
             [smi, "--query-gpu=name,memory.total,memory.used,memory.free,temperature.gpu,power.draw", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=3, check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3, check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeError, ValueError):
         return None
     if res.returncode != 0:
         return None
@@ -185,15 +237,16 @@ def sample_gpu_telemetry() -> dict[str, Any] | None:
 
     def _opt_int(val: str) -> int | None:
         try:
-            return int(round(float(val)))
-        except ValueError:
+            v = float(val)
+            return int(round(v)) if math.isfinite(v) else None
+        except (ValueError, TypeError, OverflowError):
             return None
 
     def _opt_float(val: str) -> float | None:
         try:
             v = float(val)
             return round(v, 2) if math.isfinite(v) else None
-        except ValueError:
+        except (ValueError, TypeError, OverflowError):
             return None
 
     return {
@@ -204,6 +257,81 @@ def sample_gpu_telemetry() -> dict[str, Any] | None:
         "temp_c": _opt_float(parts[4]),
         "power_w": _opt_float(parts[5]),
     }
+
+
+def _safe_sample_gpu_telemetry() -> dict[str, Any] | None:
+    """Best-effort wrapper ensuring GPU telemetry faults never abort delivery or cost accounting."""
+    try:
+        return sample_gpu_telemetry()
+    except Exception:
+        return None
+
+
+def _build_run_meta(
+    *,
+    dry_run: bool,
+    is_remote: bool,
+    engine_metadata: dict[str, Any] | None = None,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    meta: dict[str, Any] = {
+        "started_at": utc_now(),
+        "git_sha": git_head_sha(),
+        "runner_sha256": runner_script_sha256(),
+        "dry_run": bool(dry_run),
+        "engine_metadata": copy.deepcopy(engine_metadata) if isinstance(engine_metadata, dict) else {},
+        "gpu_initial": _safe_sample_gpu_telemetry() if (not dry_run and not is_remote) else None,
+    }
+    if extra:
+        meta.update(extra)
+    return meta
+
+
+def _resolve_resume_provenance(
+    *,
+    resumed_from_existing: bool,
+    prev_block: dict[str, Any] | None,
+    dry_run: bool,
+    is_remote: bool,
+    current_engine_meta: dict[str, Any],
+    existing_count: int,
+    pending_keys: list[tuple[Any, ...]],
+    extra_meta: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None, str | None]:
+    """Preserve initial run_meta across resumes and record each partial resume separately."""
+    if not resumed_from_existing:
+        return (
+            _build_run_meta(
+                dry_run=dry_run,
+                is_remote=is_remote,
+                engine_metadata=current_engine_meta,
+                extra=extra_meta,
+            ),
+            [],
+            None,
+            None,
+        )
+    prev = prev_block if isinstance(prev_block, dict) else {}
+    prev_rm = prev.get("run_meta")
+    run_meta = copy.deepcopy(prev_rm) if isinstance(prev_rm, dict) else {"legacy_checkpoint": True, "git_sha": "unknown"}
+    resume_runs = [copy.deepcopy(item) for item in (prev.get("resume_runs") or []) if isinstance(item, dict)]
+    base_timestamp = prev.get("timestamp") if isinstance(prev.get("timestamp"), str) else None
+    resume_record: dict[str, Any] | None = None
+    if pending_keys:
+        resume_record = {
+            "timestamp": utc_now(),
+            "git_sha": git_head_sha(),
+            "runner_sha256": runner_script_sha256(),
+            "engine_metadata": copy.deepcopy(current_engine_meta),
+            "gpu_initial": _safe_sample_gpu_telemetry() if (not dry_run and not is_remote) else None,
+            "existing_count": existing_count,
+            "pending_keys": [list(k) for k in pending_keys],
+            "added_keys": [],
+            "added_count": 0,
+            "aborted_keys": [],
+        }
+        resume_runs.append(resume_record)
+    return run_meta, resume_runs, resume_record, base_timestamp
 
 
 def probe_local_engine_metadata(provider: dict[str, Any] | None) -> dict[str, Any]:
@@ -241,10 +369,22 @@ def probe_local_engine_metadata(provider: dict[str, Any] | None) -> dict[str, An
         with urllib.request.urlopen(url + "/models", timeout=2) as resp:
             mdata = json.loads(resp.read().decode("utf-8", errors="replace"))
         items = mdata.get("data") if isinstance(mdata, dict) else None
-        if isinstance(items, list) and items and isinstance(items[0], dict):
-            cw = items[0].get("context_window") or items[0].get("context_length") or items[0].get("max_model_len")
-            if cw is not None:
-                meta["context_window"] = cw
+        if isinstance(items, list):
+            target_model = str(provider.get("model") or "").strip()
+            matched: dict[str, Any] | None = None
+            if target_model:
+                for item in items:
+                    if isinstance(item, dict) and str(item.get("id") or "").strip() == target_model:
+                        matched = item
+                        break
+            elif len(items) == 1 and isinstance(items[0], dict):
+                matched = items[0]
+            if matched is not None:
+                for cw_key in ("context_window", "context_length", "max_model_len"):
+                    cw = matched.get(cw_key)
+                    if isinstance(cw, int) and not isinstance(cw, bool) and cw > 0:
+                        meta["context_window"] = cw
+                        break
     except Exception:
         pass
     return meta
@@ -975,6 +1115,8 @@ def _update_checkpoint_section(cp_file: Path, section_key: str, section_payload:
                 doc = loaded
         except (OSError, ValueError):
             doc = {}
+    if cp_file.is_file() and doc.get(section_key) == section_payload:
+        return
     doc[section_key] = section_payload
     _atomic_write_json(cp_file, doc)
 
@@ -1375,10 +1517,16 @@ def run_pilot_r(
     arms_results: list[dict[str, Any]] = []
     aborted_steps: list[dict[str, Any]] = []
     done_keys: set[tuple[str, str]] = set()
+    current_engine_meta = probe_local_engine_metadata(provider) if (not dry_run and not is_remote) else {}
+    resumed_from_existing = False
+    prev_r: dict[str, Any] | None = None
     if resume and cp_file and cp_file.is_file():
         prev = json.loads(cp_file.read_text(encoding="utf-8"))
         prev_r = prev.get("pilot_r", prev) if isinstance(prev, dict) else {}
         _validate_resume_checkpoint(prev_r, checkpoint_meta, cp_file)
+        if not dry_run and not is_remote:
+            _check_resume_engine_compat(prev_r.get("run_meta"), current_engine_meta, cp_file)
+        resumed_from_existing = True
         prev_arms = list(prev_r.get("arms") or [])
         seen_resumed: set[tuple[str, str]] = set()
         expected_key_set = set(expected_keys)
@@ -1412,6 +1560,18 @@ def run_pilot_r(
     if _validate_only:
         return {}
 
+    pending_r_keys = [k for k in expected_keys if k not in done_keys]
+    run_meta, resume_runs, resume_record, base_timestamp = _resolve_resume_provenance(
+        resumed_from_existing=resumed_from_existing,
+        prev_block=prev_r,
+        dry_run=dry_run,
+        is_remote=is_remote,
+        current_engine_meta=current_engine_meta,
+        existing_count=len(arms_results),
+        pending_keys=pending_r_keys,
+        extra_meta={"r_max_tokens": r_max_tokens},
+    )
+
     halted = False
     halt_reason = ""
     stopped_by_budget = False
@@ -1425,7 +1585,9 @@ def run_pilot_r(
             "experiment": "EXP-004-R",
             "protocol_version": PROTOCOL_VERSION,
             "checkpoint_meta": checkpoint_meta,
-            "timestamp": utc_now(),
+            "run_meta": run_meta,
+            "resume_runs": resume_runs,
+            "timestamp": base_timestamp if (resumed_from_existing and resume_record is None and base_timestamp) else utc_now(),
             "dry_run": dry_run,
             "model": checkpoint_meta["model"],
             "judge": (judge_provider or {}).get("url") if judge_provider else None,
@@ -1526,6 +1688,8 @@ def run_pilot_r(
                             "cached_tokens": None,
                             "ms": 0,
                             "wall_ms": wall_ms,
+                            "finish_reason": None,
+                            "non_empty_output": bool(cached_out.strip()),
                             "usable_output": bool(cached_out.strip()),
                             "output": cached_out,
                         })
@@ -1534,8 +1698,10 @@ def run_pilot_r(
                         continue
 
                     retry_events: list[dict[str, Any]] = []
+                    finish_reason: str | None = None
                     if dry_run:
                         out_text = f"DRY_RUN_OUT_{probe['id']}_{ver}"
+                        finish_reason = "dry_run"
                         usage = {"prompt_tokens": None, "cached_tokens": None, "completion_tokens": None, "reasoning_tokens": None, "total_tokens": None}
                         ms = 0
                         step_cost = {"peak_usd": None, "offpeak_usd": None}
@@ -1568,6 +1734,7 @@ def run_pilot_r(
                                 })
                             break
                         out_text = (resp["choices"][0]["message"].get("content") or "").strip()
+                        finish_reason = (resp["choices"][0].get("finish_reason") or "")
                         usage = extract_strict_usage(resp)
                         step_cost = cost.record(
                             usage, role="readonly_worker",
@@ -1589,6 +1756,8 @@ def run_pilot_r(
                         "kv_applicable": not dry_run,
                         "ms": ms,
                         "wall_ms": wall_ms,
+                        "finish_reason": finish_reason,
+                        "non_empty_output": bool(out_text.strip()),
                         "usable_output": bool(out_text.strip()),
                         "output_preview": out_text[:240],
                         "retry_events": retry_events,
@@ -1607,6 +1776,9 @@ def run_pilot_r(
                         "steps": steps_log,
                     })
                     done_keys.add((probe["id"], arm))
+                    if resume_record is not None:
+                        resume_record["added_keys"].append([probe["id"], arm])
+                        resume_record["added_count"] = len(resume_record["added_keys"])
                     if not dry_run:
                         s_hits = [s["artifact_hit"] for s in steps_log]
                         print(
@@ -1614,6 +1786,8 @@ def run_pilot_r(
                             f"hits={s_hits} | cum_peak=${cost.peak_usd:.4f}",
                             file=sys.stderr, flush=True,
                         )
+                elif resume_record is not None:
+                    resume_record["aborted_keys"].append([probe["id"], arm])
                 if cp_file:
                     _update_checkpoint_section(cp_file, "pilot_r", _build_r_payload())
                 if halted or stopped_by_budget:
@@ -1805,10 +1979,16 @@ def run_pilot_k(
     arms_out: list[dict[str, Any]] = []
     aborted_records: list[dict[str, Any]] = []
     done_keys: set[tuple[str, str]] = set()
+    current_engine_meta = probe_local_engine_metadata(provider) if (not dry_run and not is_remote) else {}
+    resumed_from_existing = False
+    prev_k: dict[str, Any] | None = None
     if resume and cp_file and cp_file.is_file():
         prev = json.loads(cp_file.read_text(encoding="utf-8"))
         prev_k = prev.get("pilot_k", prev) if isinstance(prev, dict) else {}
         _validate_resume_checkpoint(prev_k, checkpoint_meta, cp_file)
+        if not dry_run and not is_remote:
+            _check_resume_engine_compat(prev_k.get("run_meta"), current_engine_meta, cp_file)
+        resumed_from_existing = True
         prev_arms = list(prev_k.get("arms") or [])
         seen_resumed: set[tuple[str, str]] = set()
         expected_key_set = set(expected_keys)
@@ -1840,6 +2020,18 @@ def run_pilot_k(
     if _validate_only:
         return {}
 
+    pending_k_keys = [k for k in expected_keys if k not in done_keys]
+    run_meta, resume_runs, resume_record, base_timestamp = _resolve_resume_provenance(
+        resumed_from_existing=resumed_from_existing,
+        prev_block=prev_k,
+        dry_run=dry_run,
+        is_remote=is_remote,
+        current_engine_meta=current_engine_meta,
+        existing_count=len(arms_out),
+        pending_keys=pending_k_keys,
+        extra_meta={"k_max_tokens": k_cap},
+    )
+
     stopped_by_budget = False
     stop_reason = ""
 
@@ -1852,7 +2044,9 @@ def run_pilot_k(
             "experiment": "EXP-004-K",
             "protocol_version": PROTOCOL_VERSION,
             "checkpoint_meta": checkpoint_meta,
-            "timestamp": utc_now(),
+            "run_meta": run_meta,
+            "resume_runs": resume_runs,
+            "timestamp": base_timestamp if (resumed_from_existing and resume_record is None and base_timestamp) else utc_now(),
             "dry_run": dry_run,
             "model": checkpoint_meta["model"],
             "ok": ok,
@@ -1974,12 +2168,17 @@ def run_pilot_k(
                 }
                 arms_out.append(arm_entry)
                 done_keys.add((pid, prefix_mode))
+                if resume_record is not None:
+                    resume_record["added_keys"].append([pid, prefix_mode])
+                    resume_record["added_count"] = len(resume_record["added_keys"])
                 if not dry_run:
                     print(
                         f"[EXP-004-K] {pid} {prefix_mode} | cross={arm_entry['cross_task']['hit_rate']} "
                         f"warm={arm_entry['warm_replay']['hit_rate']} | cum_peak=${cost.peak_usd:.4f}",
                         file=sys.stderr, flush=True,
                     )
+            elif resume_record is not None:
+                resume_record["aborted_keys"].append([pid, prefix_mode])
             if cp_file:
                 _update_checkpoint_section(cp_file, "pilot_k", _build_k_payload())
             if arm_aborted:
@@ -2377,7 +2576,7 @@ def run_single_c_delivery(
             }
 
         delivery_t0 = time.monotonic()
-        gpu_before = sample_gpu_telemetry() if not is_remote else None
+        gpu_before = _safe_sample_gpu_telemetry() if not is_remote else None
 
         def _invoke(msgs: list[dict[str, str]], role: str, *, step: str | None = None) -> tuple[dict[str, Any], dict[str, Any], float]:
             cap = budget.next_cap()
@@ -2409,12 +2608,11 @@ def run_single_c_delivery(
             finish_reason = (resp["choices"][0].get("finish_reason") or "")
             comp_tok = int(usage["completion_tokens"] or 0)
             tok_per_s = round(comp_tok / elapsed, 2) if (elapsed > 0 and comp_tok > 0) else 0.0
-            gpu_snap = sample_gpu_telemetry() if not is_remote else None
             budget.consume(completion_tokens=comp_tok, elapsed_s=elapsed, finish_reason=finish_reason)
             step_cost = delivery_cost.record(usage, role=role, est_prompt_tokens=est_pt, max_output_tokens=cap)
             if shared_cost is not None:
                 shared_cost.record(usage, role=role, est_prompt_tokens=est_pt, max_output_tokens=cap)
-            # Log usage and retry reserves immediately on model return so downstream test/export failures never drop spend.
+            # Log usage and retry reserves immediately on model return BEFORE optional GPU telemetry.
             req_entry: dict[str, Any] = {
                 "attempt": budget.calls_used,
                 "arm": arm,
@@ -2424,7 +2622,6 @@ def run_single_c_delivery(
                 "finish_reason": finish_reason,
                 "elapsed_s": round(elapsed, 3),
                 "tok_per_s": tok_per_s,
-                **({"gpu": gpu_snap} if gpu_snap is not None else {}),
                 "dry_run": False,
                 "eval_status": "pending",
                 "retry_events": retry_events,
@@ -2432,6 +2629,9 @@ def run_single_c_delivery(
                 **step_cost,
             }
             requests_log.append(req_entry)
+            gpu_snap = _safe_sample_gpu_telemetry() if not is_remote else None
+            if gpu_snap is not None:
+                req_entry["gpu"] = gpu_snap
             return {
                 "raw": (resp["choices"][0]["message"].get("content") or "").strip(),
                 "finish_reason": finish_reason,
@@ -2464,6 +2664,7 @@ def run_single_c_delivery(
 
             if not is_dag_arm:
                 allowed_set = set(mod_files)
+                written_files: set[str] = set()
                 while not budget.exhausted:
                     cur_ctx, _ = context_assembler.assemble_files(mod_files, base_dir=work_dir, max_chars=24000)
                     if use_p1:
@@ -2486,6 +2687,7 @@ def run_single_c_delivery(
                     )
                     parsed, parse_errs, unclosed = extract_multifile_blocks(res["raw"], allowed_set)
                     applied = _apply_files_safely(work_dir, parsed) if parsed else []
+                    written_files.update(applied)
                     req_entry.update({
                         "applied_files": applied,
                         "parse_errors": parse_errs,
@@ -2502,7 +2704,13 @@ def run_single_c_delivery(
                         "public_ran": pub_res["ran"],
                         "eval_status": "evaluated",
                     })
-                    if first_complete_passed is None and applied:
+                    if (
+                        first_complete_passed is None
+                        and applied
+                        and not unclosed
+                        and not parse_errs
+                        and (written_files >= allowed_set or pub_res["ok"])
+                    ):
                         first_complete_passed = pub_res["ok"]
                     if pub_res["ok"]:
                         public_passed = True
@@ -2554,7 +2762,7 @@ def run_single_c_delivery(
                             "public_ok": pub_res["ok"],
                             "eval_status": "evaluated",
                         })
-                        if applied and l1["ok"] and not parse_errs:
+                        if applied and l1["ok"] and not unclosed and not parse_errs:
                             if is_last:
                                 if first_complete_passed is None:
                                     first_complete_passed = pub_res["ok"]
@@ -2567,7 +2775,7 @@ def run_single_c_delivery(
                         mod_feedback = "\n".join(parse_errs + (l1.get("errors") or [])) + "\n" + pub_res["tail"]
 
             def _summarize_telemetry() -> dict[str, Any]:
-                gpu_after = sample_gpu_telemetry() if not is_remote else None
+                gpu_after = _safe_sample_gpu_telemetry() if not is_remote else None
                 snaps = [g for g in ([gpu_before] + [req.get("gpu") for req in requests_log] + [gpu_after]) if isinstance(g, dict)]
                 vram_vals = [g["vram_used_mib"] for g in snaps if g.get("vram_used_mib") is not None]
                 temp_vals = [g["temp_c"] for g in snaps if g.get("temp_c") is not None]
@@ -2776,10 +2984,16 @@ def run_pilot_c(
     deliveries: list[dict[str, Any]] = []
     aborted_deliveries: list[dict[str, Any]] = []
     done_keys: set[tuple[str, str]] = set()
+    current_engine_meta = probe_local_engine_metadata(provider) if (not dry_run and not is_remote) else {}
+    resumed_from_existing = False
+    prev_block: dict[str, Any] | None = None
     if resume and cp_file and cp_file.is_file():
         prev = json.loads(cp_file.read_text(encoding="utf-8"))
         prev_block = prev.get(report_key, prev) if isinstance(prev, dict) else {}
         _validate_resume_checkpoint(prev_block, checkpoint_meta, cp_file)
+        if not dry_run and not is_remote:
+            _check_resume_engine_compat(prev_block.get("run_meta"), current_engine_meta, cp_file)
+        resumed_from_existing = True
         seen_resumed: set[tuple[str, str]] = set()
         expected_key_set = set(expected_keys)
         required_delivery_fields = ("problem", "arm", "problem_version", "dry_run", "execution_mode", "budget", "cost", "requests")
@@ -2824,13 +3038,17 @@ def run_pilot_c(
     if _validate_only:
         return {}
 
-    run_meta = {
-        "git_sha": git_head_sha(),
-        "dry_run": bool(dry_run),
-        "single_output_cap": effective_single_cap,
-        "engine_metadata": probe_local_engine_metadata(provider) if (not dry_run and not is_remote) else {},
-        "gpu_initial": sample_gpu_telemetry() if (not dry_run and not is_remote) else None,
-    }
+    pending_c_keys = [k for k in expected_keys if k not in done_keys]
+    run_meta, resume_runs, resume_record, base_timestamp = _resolve_resume_provenance(
+        resumed_from_existing=resumed_from_existing,
+        prev_block=prev_block,
+        dry_run=dry_run,
+        is_remote=is_remote,
+        current_engine_meta=current_engine_meta,
+        existing_count=len(deliveries),
+        pending_keys=pending_c_keys,
+        extra_meta={"single_output_cap": effective_single_cap},
+    )
 
     stopped_by_budget = False
     stopped_by_sandbox = False
@@ -2847,7 +3065,8 @@ def run_pilot_c(
             "protocol_version": PROTOCOL_VERSION,
             "checkpoint_meta": checkpoint_meta,
             "run_meta": run_meta,
-            "timestamp": utc_now(),
+            "resume_runs": resume_runs,
+            "timestamp": base_timestamp if (resumed_from_existing and resume_record is None and base_timestamp) else utc_now(),
             "dry_run": dry_run,
             "execution_mode": exec_mode,
             "ok": ok,
@@ -2876,6 +3095,9 @@ def run_pilot_c(
                 )
                 deliveries.append(res)
                 done_keys.add((pid, arm))
+                if resume_record is not None:
+                    resume_record["added_keys"].append([pid, arm])
+                    resume_record["added_count"] = len(resume_record["added_keys"])
                 if not dry_run:
                     vram_str = f" vram={res.get('vram_peak_mib')}MiB" if res.get("vram_peak_mib") is not None else ""
                     temp_str = f" temp={res.get('gpu_temp_peak_c')}C" if res.get("gpu_temp_peak_c") is not None else ""
@@ -2891,6 +3113,8 @@ def run_pilot_c(
                     )
             except BudgetExceededError as exc:
                 stopped_by_budget = True
+                if resume_record is not None:
+                    resume_record["aborted_keys"].append([pid, arm])
                 aborted_deliveries.append({
                     "problem": pid,
                     "arm": arm,
@@ -2904,6 +3128,8 @@ def run_pilot_c(
                 break
             except SandboxUnavailableError as exc:
                 stopped_by_sandbox = True
+                if resume_record is not None:
+                    resume_record["aborted_keys"].append([pid, arm])
                 err_msg = f"{pid}/{arm}: {type(exc).__name__}: {exc}"
                 infra_errors.append(err_msg)
                 aborted_deliveries.append({
@@ -2918,6 +3144,8 @@ def run_pilot_c(
                     _update_checkpoint_section(cp_file, report_key, _build_c_payload())
                 break
             except Exception as exc:
+                if resume_record is not None:
+                    resume_record["aborted_keys"].append([pid, arm])
                 err_msg = f"{pid}/{arm}: {type(exc).__name__}: {exc}"
                 infra_errors.append(err_msg)
                 aborted_deliveries.append({

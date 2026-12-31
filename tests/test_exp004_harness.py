@@ -976,6 +976,223 @@ class Exp004CodexReviewRegressionTests(unittest.TestCase):
             "hidden_failed",
         )
 
+    def test_resume_preserves_initial_run_meta_records_partial_resume_and_blocks_engine_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # 1) Zero-delivery resume preserves initial run_meta.git_sha and does not create bogus resume entries
+            cp = tmp_path / "dry_c.json"
+            args = ["--pilot-c", "--problems", "C01", "--arms", "L0,L1", "--out", str(cp)]
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                    mock.patch.object(r, "git_head_sha", side_effect=["old_sha", "new_sha"]):
+                self.assertEqual(r.main(args), 0)
+                old_doc = json.loads(cp.read_text(encoding="utf-8"))["pilot_c"]
+                self.assertEqual(old_doc["run_meta"]["git_sha"], "old_sha")
+                self.assertEqual(len(old_doc["run_meta"]["runner_sha256"]), 24)
+                self.assertEqual(old_doc["resume_runs"], [])
+                before_bytes = cp.read_bytes()
+
+                self.assertEqual(r.main(args + ["--resume"]), 0)
+                new_doc = json.loads(cp.read_text(encoding="utf-8"))["pilot_c"]
+                self.assertEqual(old_doc["deliveries"], new_doc["deliveries"])
+                self.assertEqual(new_doc["run_meta"], old_doc["run_meta"])
+                self.assertEqual(new_doc["run_meta"]["git_sha"], "old_sha")
+                self.assertEqual(new_doc["resume_runs"], [])
+                self.assertEqual(cp.read_bytes(), before_bytes)
+
+            # 2) Partial resume keeps initial run_meta intact and records resume scope separately
+            raw_doc = json.loads(cp.read_text(encoding="utf-8"))
+            removed = raw_doc["pilot_c"]["deliveries"].pop()
+            cp.write_text(json.dumps(raw_doc), encoding="utf-8")
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                    mock.patch.object(r, "git_head_sha", return_value="resumed_sha"), \
+                    mock.patch.object(r, "runner_script_sha256", return_value="abc123runnerdigest000001"):
+                self.assertEqual(r.main(args + ["--resume"]), 0)
+            part_doc = json.loads(cp.read_text(encoding="utf-8"))["pilot_c"]
+            self.assertTrue(part_doc["ok"])
+            self.assertEqual(len(part_doc["deliveries"]), 2)
+            self.assertEqual(part_doc["run_meta"]["git_sha"], "old_sha")
+            self.assertEqual(len(part_doc["resume_runs"]), 1)
+            rr0 = part_doc["resume_runs"][0]
+            self.assertEqual(rr0["git_sha"], "resumed_sha")
+            self.assertEqual(rr0["runner_sha256"], "abc123runnerdigest000001")
+            self.assertEqual(rr0["existing_count"], 1)
+            self.assertEqual(rr0["pending_keys"], [[removed["problem"], removed["arm"]]])
+            self.assertEqual(rr0["added_keys"], [[removed["problem"], removed["arm"]]])
+            self.assertEqual(rr0["added_count"], 1)
+
+            # 3) Local engine compatibility check blocks mismatched engine on resume before any model call
+            cp_loc = tmp_path / "local_c.json"
+            local_ep = {"url": "http://127.0.0.1:8765/v1", "model": "Neutrino-2", "revision": "r1"}
+            eng_v1 = {
+                "engine_brand": "Fermion Studio",
+                "engine_version": "0.3.33",
+                "model": "Neutrino-2",
+                "context_window": 16384,
+                "max_seq": 16384,
+                "kv_label": "Fermion-KV 4-bit (GPU)",
+                "spec_label": "off",
+                "last_decode_tok_s": 40.0,
+            }
+            eng_v1_dynamic = dict(eng_v1, last_decode_tok_s=28.5, kv_mb=512)
+            eng_v2_incompat = dict(eng_v1, engine_version="0.4.0", context_window=8192)
+            fake_resp = self._fake_chat_resp(
+                "### FILE: c01_task_counter/parser.py\n```python\ndef parse_line(s):\n    return None\n```\n"
+            )
+            with mock.patch.object(r, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
+                    mock.patch.object(r, "probe_local_engine_metadata", return_value=eng_v1), \
+                    mock.patch.object(r, "sample_gpu_telemetry", return_value=None), \
+                    mock.patch.object(r, "git_head_sha", return_value="loc_sha_1"), \
+                    mock.patch.object(r.models, "chat", return_value=fake_resp):
+                first_loc = r.run_pilot_c(
+                    ["C01"], arms_pair=("L0", "L1"), dry_run=False, checkpoint_path=cp_loc,
+                    exec_mode="export_only", export_dir=tmp_path / "exp_loc1",
+                )
+            self.assertTrue(first_loc["ok"])
+            loc_doc = json.loads(cp_loc.read_text(encoding="utf-8"))
+            loc_doc["pilot_c"]["deliveries"].pop()
+            cp_loc.write_text(json.dumps(loc_doc), encoding="utf-8")
+            before_loc = cp_loc.read_bytes()
+
+            with mock.patch.object(r, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
+                    mock.patch.object(r, "probe_local_engine_metadata", return_value=eng_v2_incompat), \
+                    mock.patch.object(r.models, "chat") as chat_blocked:
+                with self.assertRaises(r.ResumeMismatchError):
+                    r.run_pilot_c(
+                        ["C01"], arms_pair=("L0", "L1"), dry_run=False, checkpoint_path=cp_loc,
+                        resume=True, exec_mode="export_only", export_dir=tmp_path / "exp_loc2",
+                    )
+                chat_blocked.assert_not_called()
+            self.assertEqual(cp_loc.read_bytes(), before_loc)
+
+            # Compatible static engine fields with changed dynamic telemetry succeed and preserve initial run_meta
+            with mock.patch.object(r, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
+                    mock.patch.object(r, "probe_local_engine_metadata", return_value=eng_v1_dynamic), \
+                    mock.patch.object(r, "sample_gpu_telemetry", return_value=None), \
+                    mock.patch.object(r, "git_head_sha", return_value="loc_sha_2"), \
+                    mock.patch.object(r.models, "chat", return_value=fake_resp):
+                resumed_loc = r.run_pilot_c(
+                    ["C01"], arms_pair=("L0", "L1"), dry_run=False, checkpoint_path=cp_loc,
+                    resume=True, exec_mode="export_only", export_dir=tmp_path / "exp_loc3",
+                )
+            self.assertTrue(resumed_loc["ok"])
+            self.assertEqual(resumed_loc["run_meta"]["git_sha"], "loc_sha_1")
+            self.assertEqual(resumed_loc["run_meta"]["engine_metadata"]["last_decode_tok_s"], 40.0)
+            self.assertEqual(resumed_loc["resume_runs"][0]["git_sha"], "loc_sha_2")
+            self.assertEqual(resumed_loc["resume_runs"][0]["engine_metadata"]["last_decode_tok_s"], 28.5)
+            self.assertEqual(resumed_loc["resume_runs"][0]["added_count"], 1)
+
+    def test_probe_local_engine_metadata_matches_configured_model_id(self):
+        class _FakeResp:
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        models_payload = {
+            "data": [
+                {"id": "other-model", "context_window": 999},
+                {"id": "Neutrino-2", "context_window": 16384},
+            ]
+        }
+        health_payload = {"brand_name": "Fermion Studio", "version": "0.3.33", "model": "Neutrino-2"}
+
+        def fake_urlopen(url: str, timeout: int = 2):
+            if url.endswith("/health"):
+                return _FakeResp(health_payload)
+            if url.endswith("/models"):
+                return _FakeResp(models_payload)
+            raise AssertionError(f"unexpected url {url}")
+
+        with mock.patch.object(r.urllib.request, "urlopen", side_effect=fake_urlopen):
+            matched = r.probe_local_engine_metadata({"url": "http://127.0.0.1:8765/v1", "model": "Neutrino-2"})
+            self.assertEqual(matched.get("context_window"), 16384)
+
+            unmatched = r.probe_local_engine_metadata({"url": "http://127.0.0.1:8765/v1", "model": "unknown-model"})
+            self.assertNotIn("context_window", unmatched)
+
+            ambiguous = r.probe_local_engine_metadata({"url": "http://127.0.0.1:8765/v1"})
+            self.assertNotIn("context_window", ambiguous)
+
+    def test_gpu_telemetry_fault_resilience_and_invoke_usage_persistence(self):
+        # 1) UnicodeDecodeError and non-finite numeric values are handled non-fatally
+        with mock.patch.object(r.shutil, "which", return_value="nvidia-smi"), \
+                mock.patch.object(r.subprocess, "run", side_effect=UnicodeDecodeError("gbk", b"\xff", 0, 1, "bad")):
+            self.assertIsNone(r.sample_gpu_telemetry())
+
+        bad_nums = subprocess.CompletedProcess(["nvidia-smi"], 0, "RTX 4060, 8188, NaN, inf, [N/A], -inf\n", "")
+        with mock.patch.object(r.shutil, "which", return_value="nvidia-smi"), \
+                mock.patch.object(r.subprocess, "run", return_value=bad_nums):
+            snap = r.sample_gpu_telemetry()
+        self.assertIsNotNone(snap)
+        self.assertEqual(snap["vram_total_mib"], 8188)
+        self.assertIsNone(snap["vram_used_mib"])
+        self.assertIsNone(snap["vram_free_mib"])
+        self.assertIsNone(snap["temp_c"])
+        self.assertIsNone(snap["power_w"])
+
+        # 2) Telemetry crash during a local delivery never aborts delivery or loses request usage
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            local_ep = {"url": "http://127.0.0.1:8765/v1", "model": "Neutrino-2", "revision": "r1"}
+            fake_resp = self._fake_chat_resp(
+                "### FILE: c01_task_counter/parser.py\n```python\ndef parse_line(s):\n    return None\n```\n",
+                pt=500, hit=100, ct=222,
+            )
+            with mock.patch.object(r, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
+                    mock.patch.object(r, "sample_gpu_telemetry", side_effect=UnicodeDecodeError("utf-8", b"\xff", 0, 1, "boom")), \
+                    mock.patch.object(r.models, "chat", return_value=fake_resp):
+                res = r.run_single_c_delivery(
+                    "C01", "L0", dry_run=False, exec_mode="export_only", export_dir=tmp_path / "exp",
+                )
+            self.assertEqual(res["budget"]["calls_used"], 1)
+            self.assertEqual(res["budget"]["output_tokens_used"], 222)
+            self.assertEqual(res["cost"]["calls"], 1)
+            self.assertEqual(len(res["requests"]), 1)
+            self.assertNotIn("gpu", res["requests"][0])
+            self.assertIsNone(res["vram_peak_mib"])
+
+    def test_l0_unclosed_block_not_counted_as_first_complete_passed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cid, pricing_file = self._make_remote_env(tmp_path)
+            unclosed_raw = (
+                "### FILE: c01_task_counter/parser.py\n```python\ndef parse_line(s):\n    return None\n```\n"
+                "### FILE: c01_task_counter/counter.py\n```python\ndef count_tasks(lines):\n"
+            )
+            clean_raw = (
+                "### FILE: c01_task_counter/parser.py\n```python\ndef parse_line(s):\n    return None\n```\n"
+                "### FILE: c01_task_counter/counter.py\n```python\ndef count_tasks(lines):\n    return {}\n```\n"
+            )
+            pass_res = {"ok": True, "returncode": 0, "ran": 4, "ms": 1, "exec_mode": "sandbox", "failed_tests": [], "tail": "OK"}
+
+            with mock.patch.object(r, "check_sandbox_available", return_value=(True, "mock")), \
+                    mock.patch.object(r, "_run_unittest_in_dir", return_value=pass_res), \
+                    mock.patch.object(r.models, "chat", return_value=self._fake_chat_resp(unclosed_raw)):
+                res_unclosed = r.run_single_c_delivery(
+                    "C01", "L0", worker_id=cid, dry_run=False, allow_remote=True,
+                    pricing_path=pricing_file, max_usd=5.0, data_dir=tmp_path,
+                )
+            self.assertTrue(res_unclosed["requests"][0]["unclosed"])
+            self.assertTrue(res_unclosed["public_passed"])
+            self.assertIsNone(res_unclosed["first_complete_passed"])
+
+            with mock.patch.object(r, "check_sandbox_available", return_value=(True, "mock")), \
+                    mock.patch.object(r, "_run_unittest_in_dir", return_value=pass_res), \
+                    mock.patch.object(r.models, "chat", return_value=self._fake_chat_resp(clean_raw)):
+                res_clean = r.run_single_c_delivery(
+                    "C01", "L0", worker_id=cid, dry_run=False, allow_remote=True,
+                    pricing_path=pricing_file, max_usd=5.0, data_dir=tmp_path,
+                )
+            self.assertFalse(res_clean["requests"][0]["unclosed"])
+            self.assertTrue(res_clean["first_complete_passed"])
+
 
 if __name__ == "__main__":
     unittest.main()
