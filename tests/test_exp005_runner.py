@@ -211,7 +211,27 @@ class Exp005RunnerUnitTests(unittest.TestCase):
             self.assertTrue(res_unc["unclosed"])
             self.assertEqual(a_file.read_text(encoding="utf-8"), snap_a)
 
-            # 5) Syntax error in applied patch reported cleanly
+            # 5) Empty REPLACE hunk (deletion) followed by a second hunk parses both cleanly
+            del_and_edit = (
+                "### PATCH: src/pkg/a.py\n"
+                "<<<<<<< SEARCH\n"
+                "def bar(y):\n"
+                "    return y + 1\n"
+                "=======\n"
+                ">>>>>>> REPLACE\n"
+                "<<<<<<< SEARCH\n"
+                "return x + 2\n"
+                "=======\n"
+                "return x + 5\n"
+                ">>>>>>> REPLACE\n"
+            )
+            res_del = r5.apply_patches_atomically(work, del_and_edit, allowed)
+            self.assertTrue(res_del["ok"], res_del)
+            txt_a = a_file.read_text(encoding="utf-8")
+            self.assertNotIn("def bar", txt_a)
+            self.assertIn("return x + 5", txt_a)
+
+            # 6) Syntax error in applied patch reported cleanly
             bad_syn = (
                 "### FILE: src/pkg/b.py\n"
                 "```python\n"
@@ -285,6 +305,16 @@ class Exp005RunnerUnitTests(unittest.TestCase):
         pc = r5.parse_pytest_output(coll, 2)
         self.assertEqual(pc["tests_run"], 0)
         self.assertTrue(pc["has_collection_error"])
+
+        # Partial collection error (some tests ran, one test file failed to collect) must still set has_collection_error
+        partial_coll = (
+            "tests/test_base.py::test_ok PASSED [100%]\n"
+            "ERROR collecting test_hidden_1.py\n"
+            "ImportError: cannot import name 'foo'\n"
+        )
+        ppc = r5.parse_pytest_output(partial_coll, 2)
+        self.assertEqual(ppc["tests_run"], 1)
+        self.assertTrue(ppc["has_collection_error"])
 
         # Host read-only verifier
         self.assertFalse(r5.verify_readonly_answer("review", "short", ["src/a.py"])[0])

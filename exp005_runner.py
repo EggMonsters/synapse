@@ -56,8 +56,9 @@ PROTOCOL_VERSION = "exp005.v1"
 CHECKPOINT_SCHEMA_VERSION = "exp005.checkpoint.v1"
 DEFAULT_EXP005_IMAGE = "synapse-exp005:py312-rc"
 DEFAULT_REVIEW_PROMPT = (
-    "仅依据当前提供的公开需求、公开测试和源码上下文，简明列出最关键的修改点、"
-    "边界条件与回归风险（注明涉及的源文件名，不要输出完整补丁代码）。"
+    "仅依据当前提供的公开需求、公开测试和源码上下文，用不超过 250 字的要点简明列出："
+    "1) 涉及的源文件名与核心修改点；2) 关键边界条件；3) 需防范的回归风险。"
+    "不要输出完整代码或补丁。"
 )
 
 _PATCH_HEADER_RE = re.compile(
@@ -587,22 +588,21 @@ def parse_patch_response(
                     unclosed = True
                     errors.append(f"文件 {rel} 的 SEARCH 块未闭合")
                     break
-                d_idx = section.find(f"\n{_DIVIDER_MARKER}\n", s_nl)
-                if d_idx == -1:
-                    # Also handle empty SEARCH block right before divider
-                    if section.startswith(f"{_DIVIDER_MARKER}\n", s_nl + 1):
-                        d_idx = s_nl
-                    else:
+                if section.startswith(f"{_DIVIDER_MARKER}\n", s_nl + 1):
+                    d_idx = s_nl
+                else:
+                    d_idx = section.find(f"\n{_DIVIDER_MARKER}\n", s_nl)
+                    if d_idx == -1:
                         unclosed = True
                         errors.append(f"文件 {rel} 的 SEARCH 块缺少 `{_DIVIDER_MARKER}` 分隔线")
                         break
                 search_body = section[s_nl + 1 : d_idx] if d_idx > s_nl else ""
                 rep_start = d_idx + len(f"\n{_DIVIDER_MARKER}\n") if d_idx > s_nl else (s_nl + 1 + len(f"{_DIVIDER_MARKER}\n"))
-                r_idx = section.find(f"\n{_REPLACE_MARKER}", rep_start)
-                if r_idx == -1:
-                    if section.startswith(_REPLACE_MARKER, rep_start):
-                        r_idx = rep_start - 1
-                    else:
+                if section.startswith(_REPLACE_MARKER, rep_start):
+                    r_idx = rep_start - 1
+                else:
+                    r_idx = section.find(f"\n{_REPLACE_MARKER}", rep_start)
+                    if r_idx == -1:
                         unclosed = True
                         errors.append(f"文件 {rel} 的 REPLACE 块缺少 `{_REPLACE_MARKER}` 结束标记")
                         break
@@ -777,8 +777,10 @@ def parse_pytest_output(text: str, returncode: int) -> dict[str, Any]:
     )
     has_collection_error = (
         returncode not in _DOCKER_INFRA_EXIT_CODES
-        and len(cases) == 0
-        and any(marker in (text or "") for marker in _COLLECTION_MARKERS)
+        and (
+            "ERROR collecting " in (text or "")
+            or (len(cases) == 0 and any(marker in (text or "") for marker in _COLLECTION_MARKERS))
+        )
     )
     return {
         "returncode": returncode,
@@ -1430,23 +1432,31 @@ def run_single_arm_workflow(
                         "failures": [list(x) for x in pub["failures"]],
                         "elapsed_s": pub["elapsed_s"],
                     })
+                    # Keep PublicResult.feedback concise (<= 1100 chars) so arm B's appended
+                    # Independent diagnosis survives exp005_policy.py's feedback[:3000] slice.
+                    concise_fb = (pub["tail"] or ("public ok" if passed_pub else "public tests failed"))[-1100:]
                     return exp005_policy.PublicResult(
                         digest=snap,
                         passed=passed_pub,
-                        feedback=pub["tail"] or ("public ok" if passed_pub else "public tests failed"),
+                        feedback=concise_fb,
                         failures=() if passed_pub else pub["failures"],
                         complete=True,
                         tests_run=pub["tests_run"],
                     )
 
                 snap_before_stage = snapshot_allowed_digest(work_dir, allowed)
+                stage_review_prompt = (
+                    f"{DEFAULT_REVIEW_PROMPT}\n\n=== 当前阶段需求 ===\n{spec_text.strip()}"
+                    if with_review
+                    else None
+                )
                 wf_res = wf.run_stage(
                     stage_num,
                     requirement,
                     context=_context_fn,
                     evaluate=_evaluate_fn,
                     verify=_verify_fn,
-                    review_prompt=DEFAULT_REVIEW_PROMPT if with_review else None,
+                    review_prompt=stage_review_prompt,
                 )
 
                 # Safety checks: non-allowed file integrity & stale artifact cache audit
