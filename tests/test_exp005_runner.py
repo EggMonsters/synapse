@@ -6,7 +6,6 @@ import contextlib
 import io
 import json
 import sqlite3
-import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -14,10 +13,14 @@ from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-import exp004_runner as e4
-import exp005_runner as r5
-import models
-import providers
+import experiments.common.checkpoint as exp_checkpoint
+import experiments.common.endpoints as exp_endpoints
+import experiments.common.sandbox as exp_sandbox
+import experiments.common.telemetry_hw as exp_hw
+import experiments.exp005.runner as r5
+import synapse_core.providers.adapter as adapter_mod
+import synapse_core.providers.config as providers
+import synapse_core.scheduling.judge as judge_mod
 
 
 class Exp005RunnerUnitTests(unittest.TestCase):
@@ -116,8 +119,8 @@ class Exp005RunnerUnitTests(unittest.TestCase):
                 "total_tokens": 1120,
             },
         }
-        with mock.patch.object(models, "chat", return_value=resp_ds):
-            out = models.generate(task, "", {}, output_cap=4096)
+        with mock.patch.object(adapter_mod, "chat", return_value=resp_ds):
+            out = adapter_mod.generate(task, "", {}, output_cap=4096)
         self.assertEqual(out["prompt_tokens"], 1000)
         self.assertEqual(out["cached_tokens"], 768)
         self.assertEqual(out["completion_tokens"], 120)
@@ -128,8 +131,8 @@ class Exp005RunnerUnitTests(unittest.TestCase):
             "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 500, "completion_tokens": 50, "total_tokens": 550},
         }
-        with mock.patch.object(models, "chat", return_value=resp_missing):
-            out2 = models.generate(task, "", {}, output_cap=4096)
+        with mock.patch.object(adapter_mod, "chat", return_value=resp_missing):
+            out2 = adapter_mod.generate(task, "", {}, output_cap=4096)
         self.assertIsNone(out2["cached_tokens"])
         self.assertIsNone(out2["reasoning_tokens"])
 
@@ -338,7 +341,7 @@ class Exp005RunnerUnitTests(unittest.TestCase):
 
             with mock.patch.object(r5, "resolve_exp005_root", return_value=tmp_path / "exp005"), \
                     mock.patch.object(r5, "load_exp005_schedule", return_value=(planned, bundles)), \
-                    mock.patch.object(e4, "git_head_sha", side_effect=["sha_init", "sha_unused"]):
+                    mock.patch.object(exp_checkpoint, "git_head_sha", side_effect=["sha_init", "sha_unused"]):
                 with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                     rc = r5.main(["--layer", "cloud", "--out", str(cp), "--artifacts-dir", str(art_dir)])
                 self.assertEqual(rc, 0)
@@ -377,7 +380,7 @@ class Exp005RunnerUnitTests(unittest.TestCase):
             cp.write_text(json.dumps(doc_part), encoding="utf-8")
             with mock.patch.object(r5, "resolve_exp005_root", return_value=tmp_path / "exp005"), \
                     mock.patch.object(r5, "load_exp005_schedule", return_value=(planned, bundles)), \
-                    mock.patch.object(e4, "git_head_sha", return_value="sha_resumed"):
+                    mock.patch.object(exp_checkpoint, "git_head_sha", return_value="sha_resumed"):
                 with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                     rc_p = r5.main(["--layer", "cloud", "--out", str(cp), "--resume"])
             self.assertEqual(rc_p, 0)
@@ -405,7 +408,7 @@ class Exp005RunnerUnitTests(unittest.TestCase):
             with mock.patch.object(r5, "resolve_exp005_root", return_value=tmp_path / "exp005"), \
                     mock.patch.object(r5, "load_exp005_schedule", return_value=(planned, bundles)), \
                     mock.patch.object(r5.DockerSandboxEvaluator, "verify_available", return_value=(False, "missing image")):
-                with self.assertRaises(e4.SandboxUnavailableError):
+                with self.assertRaises(exp_sandbox.SandboxUnavailableError):
                     r5.run_exp005(
                         model_layer="cloud", worker_id=cid, dry_run=False, allow_remote=True,
                         pricing_path=pricing_file, max_usd=2.0, data_dir=tmp_path,
@@ -457,7 +460,7 @@ class Exp005RunnerUnitTests(unittest.TestCase):
                     mock.patch.object(r5.DockerSandboxEvaluator, "verify_available", return_value=(True, "mock")), \
                     mock.patch.object(r5.DockerSandboxEvaluator, "run_public", side_effect=flaky_public), \
                     mock.patch.object(r5.DockerSandboxEvaluator, "run_private_grade", fake_priv), \
-                    mock.patch.object(models, "chat", chat_mock):
+                    mock.patch.object(adapter_mod, "chat", chat_mock):
                 aborted = r5.run_exp005(
                     model_layer="cloud", worker_id=cid, dry_run=False, allow_remote=True,
                     pricing_path=pricing_file, max_usd=2.0, with_review=False,
@@ -481,7 +484,7 @@ class Exp005RunnerUnitTests(unittest.TestCase):
                     mock.patch.object(r5.DockerSandboxEvaluator, "verify_available", return_value=(True, "mock")), \
                     mock.patch.object(r5.DockerSandboxEvaluator, "run_public", return_value=pub_ok), \
                     mock.patch.object(r5.DockerSandboxEvaluator, "run_private_grade", fake_priv), \
-                    mock.patch.object(models, "chat", chat_mock):
+                    mock.patch.object(adapter_mod, "chat", chat_mock):
                 recovered = r5.run_exp005(
                     model_layer="cloud", worker_id=cid, dry_run=False, allow_remote=True,
                     pricing_path=pricing_file, max_usd=2.0, with_review=False,
@@ -500,7 +503,7 @@ class Exp005RunnerUnitTests(unittest.TestCase):
                     mock.patch.object(r5.DockerSandboxEvaluator, "run_public", return_value=pub_ok), \
                     mock.patch.object(r5.DockerSandboxEvaluator, "run_private_grade", fake_priv), \
                     mock.patch.object(r5.time, "sleep", return_value=None), \
-                    mock.patch.object(models, "chat", side_effect=urllib.error.URLError(TimeoutError("read timed out"))):
+                    mock.patch.object(adapter_mod, "chat", side_effect=urllib.error.URLError(TimeoutError("read timed out"))):
                 to_res = r5.run_exp005(
                     model_layer="cloud", worker_id=cid, dry_run=False, allow_remote=True,
                     pricing_path=pricing_file, max_usd=5.0, with_review=False,
@@ -524,10 +527,10 @@ class Exp005RunnerUnitTests(unittest.TestCase):
                     mock.patch.object(r5.DockerSandboxEvaluator, "verify_available", return_value=(True, "mock")), \
                     mock.patch.object(r5.DockerSandboxEvaluator, "run_public", return_value=pub_ok), \
                     mock.patch.object(r5.DockerSandboxEvaluator, "run_private_grade", fake_priv), \
-                    mock.patch.object(e4, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
-                    mock.patch.object(e4, "probe_local_engine_metadata", return_value=eng_v1), \
-                    mock.patch.object(e4, "sample_gpu_telemetry", return_value=None), \
-                    mock.patch.object(models, "chat", return_value=valid_patch_resp):
+                    mock.patch.object(exp_endpoints, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
+                    mock.patch.object(exp_hw, "probe_local_engine_metadata", return_value=eng_v1), \
+                    mock.patch.object(exp_hw, "sample_gpu_telemetry", return_value=None), \
+                    mock.patch.object(adapter_mod, "chat", return_value=valid_patch_resp):
                 r5.run_exp005(model_layer="local", dry_run=False, with_review=False, checkpoint_path=cp_loc)
 
             ldoc = json.loads(cp_loc.read_text(encoding="utf-8"))
@@ -540,9 +543,9 @@ class Exp005RunnerUnitTests(unittest.TestCase):
             with mock.patch.object(r5, "resolve_exp005_root", return_value=tmp_path / "exp005"), \
                     mock.patch.object(r5, "load_exp005_schedule", return_value=(local_planned, bundles)), \
                     mock.patch.object(r5.DockerSandboxEvaluator, "verify_available", return_value=(True, "mock")), \
-                    mock.patch.object(e4, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
-                    mock.patch.object(e4, "probe_local_engine_metadata", return_value=eng_v1), \
-                    mock.patch.object(models, "chat", side_effect=AssertionError("must not call")):
+                    mock.patch.object(exp_endpoints, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
+                    mock.patch.object(exp_hw, "probe_local_engine_metadata", return_value=eng_v1), \
+                    mock.patch.object(adapter_mod, "chat", side_effect=AssertionError("must not call")):
                 with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                     rc_loc = r5.main(["--layer", "local", "--live", "--no-review", "--out", str(cp_loc), "--resume"])
             self.assertEqual(rc_loc, 2)
@@ -586,12 +589,12 @@ class Exp005RunnerUnitTests(unittest.TestCase):
                     mock.patch.object(r5.DockerSandboxEvaluator, "verify_available", return_value=(True, "mock")), \
                     mock.patch.object(r5.DockerSandboxEvaluator, "run_public", return_value=pub_ok), \
                     mock.patch.object(r5.DockerSandboxEvaluator, "run_private_grade", return_value=priv_ok), \
-                    mock.patch.object(e4, "resolve_experiment_endpoints", return_value=(local_ep, judge_ep, None, False)), \
-                    mock.patch.object(e4, "probe_local_engine_metadata", return_value=eng_v1), \
-                    mock.patch.object(e4, "sample_gpu_telemetry", return_value=None), \
-                    mock.patch.object(models, "decision", dec_mock), \
-                    mock.patch.object(models, "pop_decision_margin", return_value=0.6), \
-                    mock.patch.object(models, "chat", return_value=valid_patch_resp):
+                    mock.patch.object(exp_endpoints, "resolve_experiment_endpoints", return_value=(local_ep, judge_ep, None, False)), \
+                    mock.patch.object(exp_hw, "probe_local_engine_metadata", return_value=eng_v1), \
+                    mock.patch.object(exp_hw, "sample_gpu_telemetry", return_value=None), \
+                    mock.patch.object(judge_mod, "decision", dec_mock), \
+                    mock.patch.object(judge_mod, "pop_decision_margin", return_value=0.6), \
+                    mock.patch.object(adapter_mod, "chat", return_value=valid_patch_resp):
                 res_jev = r5.run_exp005(
                     model_layer="local", judge_mode="sync", dry_run=False, with_review=False,
                 )
@@ -611,10 +614,10 @@ class Exp005RunnerUnitTests(unittest.TestCase):
                     mock.patch.object(r5.DockerSandboxEvaluator, "verify_available", return_value=(True, "mock")), \
                     mock.patch.object(r5.DockerSandboxEvaluator, "run_public", tamper_public), \
                     mock.patch.object(r5.DockerSandboxEvaluator, "run_private_grade", return_value=priv_ok), \
-                    mock.patch.object(e4, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
-                    mock.patch.object(e4, "probe_local_engine_metadata", return_value=eng_v1), \
-                    mock.patch.object(e4, "sample_gpu_telemetry", return_value=None), \
-                    mock.patch.object(models, "chat", return_value=valid_patch_resp):
+                    mock.patch.object(exp_endpoints, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
+                    mock.patch.object(exp_hw, "probe_local_engine_metadata", return_value=eng_v1), \
+                    mock.patch.object(exp_hw, "sample_gpu_telemetry", return_value=None), \
+                    mock.patch.object(adapter_mod, "chat", return_value=valid_patch_resp):
                 res_tamper = r5.run_exp005(model_layer="local", dry_run=False, with_review=False)
             self.assertFalse(res_tamper["ok"])
             self.assertTrue(res_tamper["halted_by_safety"])
