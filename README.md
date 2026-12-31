@@ -31,38 +31,47 @@ The host agent breaks down the work and reviews the results. Synapse schedules t
 
 ---
 
-## Observed Results (Single-Machine Reproducible Benchmarks)
+## Benchmark results
 
-All numbers below come directly from reproducible scripts in this repository on a single developer machine (no extrapolated or simulated metrics). Read the **Scope & Limitations** right beneath the table before generalizing to other models or workloads.
+### EXP-004 · When does splitting a coding task help?
 
-| Experiment | Baseline | With Synapse | Observed Delta & Scope |
+[Experimental protocol](docs/EXP_004_PROTOCOL.md) · [Cloud results](docs/EXP_004_REPORT.md) · [Local results (EXP-004-L)](docs/EXP_004_L_REPORT.md)
+
+**Start with a single agent and measure the trade-off on your own tasks.** In this benchmark, splitting work by module reduced truncation at lower output limits. It also added calls, and the local worker passed fewer tasks.
+
+Each score counts deliveries that passed **all hidden tests**. We used the same 20 tasks for two cloud rounds and one local round per output limit. The limit applies per request.
+
+| Worker and output limit | Optimized single agent | Fixed module split | What changed with splitting |
 | :--- | :--- | :--- | :--- |
-| **Local 16K Model · 2×2×2 Ablation** ([`EXP-003`](docs/EXP_003_ABLATION_REPORT.md), 32 runs, `n=2`/arm, 14 protected L5 tests) | **Cold**: `50%` full pass (`13.0/14`), `240.78 ± 95.03s`<br>**Warm**: `50%` (`13.0/14`), `243.21 ± 98.15s`<br>KV `0.0%` · Routing `1/2 (50%)` | **Cold**: **`100%` (`14.0/14`)**, `244.03 ± 4.99s`<br>**Warm**: **`100%` (`14.0/14`)**, **`174.32 ± 0.10s`**<br>Cross-task KV **`72.0%`** / Warm Radix KV **`89.4%`** · Routing **`4/4 (100%)`** | **+50 pp pass rate** (`0/48` vs `26/29` truncations); warm **-28.3%** wall time (largely from `T4` read-only `artifact_hit` saving ~49s on unchanged code); deterministic replay jitter `±0.10s` (`n=2`, `temp=0`) |
-| **Implicit Routing · 10-Task Suite** ([`EXP-002`](docs/EXP_001_002_REPORT.md), 10 keyword-free tasks) | `2/10 (20%)` Python rules<br>Wall `201.24s` · Pass `10/10` | **`9/10 (90%)`** `async` / **`10/10 (100%)`** `sync`<br>`async` Wall `214.66s` · Pass `10/10` | **+70 pp routing accuracy**; `async` hides `38.02s` CPU classification down to **`0.61s`** (`wall - gen`), while upgrading 5 tasks to `medium` adds `+13.51s` generation time (ceiling effect: both arms passed `10/10`) |
-| **Same-Model Cloud Cost** ([`EXP-003-DS`](docs/EXP_003_DEEPSEEK_REPORT.md), 5 modules, 18 protected tests, `deepseek-flash`) | `18/18` pass (2 rounds, hit `16384` cap)<br>Cache `53.75%` · Out `21,747` tok<br>Total `$0.027145` | **`18/18` pass** (5/5 first-try, 0 retries)<br>Cache **`81.37%`** · Out **`17,320`** tok<br>Total **`$0.021682`** (Planner `$0.001843` + 5 Workers `$0.019839`) | **-20.13% total API cost (Planner included)**, **-26.1% reasoning tokens**; sensitivity check: **-19.34%** at 40:1 cache ratio, **-10.92%** even at zero cache discount |
-| **Runtime Footprint** | Docker / Node / Redis / heavy agent SDKs | **Pure Python 3.10+ stdlib + SQLite WAL + Git** | **Zero `pip install`**, loopback-only web UI (`127.0.0.1:8787`), **252 automated tests** |
+| DeepSeek Flash · 16,384 | 32/40 (80%) | 33/40 (82.5%) | Estimated peak-rate cost rose **34%** (`$0.3979` → `$0.5333`) |
+| Neutrino-2 · 4,096 | 13/20 (65%) | 9/20 (45%) | Truncation events fell from 12 to 1. Total time rose **56.6%** |
+| Neutrino-2 · 8,192 | 13/20 (65%) | 10/20 (50%) | Neither group showed truncation. Calls rose from 27 to 79 and total time rose **78%** |
 
-**Key Scope & Limitations**:
-- **KV Cache Reporting**: Strictly read from backend `usage.prompt_tokens_details.cached_tokens / prompt_tokens` (never locally estimated). True cross-task prefix reuse across distinct tasks is **`72.0%`** (`11,296 / 15,681` tokens sharing a `2,824`-token prefix); warm-run `89.4%–100.0%` reflects multi-prefix Radix KV retention on identical reruns.
-- **Artifact Cache Applicability**: Group H's ~49s warm-run drop comes from `T4` hitting the read-only artifact cache (`0ms`). Because file changes automatically invalidate cached artifacts, this gain applies to repeated queries on unchanged modules, not post-edit re-reviews.
-- **`0.61s` Async vs Cold Sync Ablation**: `EXP-002` measured `0.61s` (`wall - gen`) under production `Engine` `async` lookahead; `EXP-003` called Jev synchronously per task for strict variable isolation (clean `H vs E` cold delta is `+18.26s`, of which `+13.44s` is sync wait).
-- **Early `EXP-001` Caveat**: The `5.07x` output-per-cloud-token figure in `EXP-001` occurred under a `4096` cloud `max_tokens` cap (8/13 truncations) and is not a general multiplier; use `EXP-003-DS` (`16384` cap, 18/18 both arms) for fair cloud comparisons.
+Compare strategies within each row. The cloud pass-rate difference was +2.5 percentage points (95% paired bootstrap interval −7.5 to +12.5). At 8,192 tokens locally, splitting won 1 task, tied 15 and lost 4. These small samples leave the overall effect uncertain. The cloud and local runs used different output limits, execution environments and versions of the C16 test.
+
+- **Routing.** On 50 tasks, Python rules classified 30 correctly, Jev classified 43, and the final policy with fallback classified 41. Track delivery success separately from routing accuracy.
+- **Prefix caching.** Moving shared material ahead of the question changed the cross-task token hit rate from 5.23% to 88.83% in the cloud and from 2.47% to 2.51% locally. Check latency on your own backend.
+- **Read-only reuse.** On the local three-query sequence, Jev with caching took 1.19% less time on average than rules with caching. The interval included zero. The experiment checked for nonempty text only, so the correctness of reused answers remains unknown.
+
+### Earlier experiments
+
+| Study | Observation | Scope |
+| :--- | :--- | :--- |
+| [EXP-001 · Local offload](docs/EXP_001_002_REPORT.md) | Cloud calls fell from 14 to 5. | On one five-module project, the two approaches passed 7/18 and 10/18 tests. |
+| [EXP-002 · Routing](docs/EXP_001_002_REPORT.md) | Async Jev improved classification from 2/10 to 9/10. | Both groups passed all 10 tasks. Total time rose from 201.24 to 214.66 seconds. |
+| [EXP-003 · Ablation](docs/EXP_003_ABLATION_REPORT.md) | The split strategy passed all tests in 16/16 runs. The unsplit strategy did so in 3/16 runs. | All 32 runs used the same three-module project and 14 tests. |
+| [EXP-003-DS · Cloud cost](docs/EXP_003_DEEPSEEK_REPORT.md) | Both groups passed 18/18 tests. Estimated cost fell by about 20% with planning and splitting. | One project per group. Most of the difference came from fewer output tokens. |
 
 <details>
 <summary><strong>Exact Models & Hardware Used in Historical Reports</strong></summary>
 
 *Synapse itself is model-agnostic; fresh installs bind no models or external endpoints.*
 
-- **Local Worker (`neutrino-2`)**: Fermion Research's compressed 26.4B looped reasoning model (based on *Inkling-2-Mini* by Thinking Machines Lab, 4.80 GB sub-2-bit weights + **Fermion-KV** 4-bit multi-prefix Radix KV cache), run on Windows 11 · RTX 4060 Laptop GPU (8 GB VRAM) · 32-thread CPU · 31.8 GB RAM at `16K` context, `max_tokens=4096`.
+- **Local worker (`neutrino-2`)** used an RTX 4060 Laptop GPU (8 GB VRAM), a 16K context window and 4-bit Fermion-KV. EXP-003 capped output at 4,096 tokens per request. EXP-004-L tested both 4,096 and 8,192 tokens and ran generated code in a Docker sandbox on WSL2 Debian 13.
 - **Local Classifier (`JevK5-4B`)**: `jevk5-4b-v0.3-q5_k_m` (Apache-2.0 open-weight System One model fine-tuned on **`Qwen3.5-4B`**, `Q5_K_M` GGUF, CPU `/v1/systemone`, single forward pass with calibrated choice probabilities).
 - **Cloud Control (`deepseek-flash`)**: Official DeepSeek API model ID for **`DeepSeek-V4.1-Flash`** (`DeepSeek-V4.1-Flash-1214`, `https://api.deepseek.com/v1`), pricing verified on 2026-12-29 (`$0.006/1M` peak cache hit, `$0.30/1M` miss, `$1.20/1M` output; 50% off-peak).
 
 </details>
-
-**Observed Mechanisms**:
-1. **Atomic decomposition (`split`) improves reliability on bounded outputs** — in `EXP-003`, splitting 3 modules into atomic contracts reduced 4096-token truncations from `26/29` to `0/48` on the 16K local model, and in `EXP-003-DS` cut cloud reasoning tokens by `26.1%`.
-2. **Layered prompt prefix + caching (`split × cache`) reduces redundant prefill and variance** — byte-identical `system` prefixes enable cross-task KV/Context Cache reuse (`72.0%` local, `81.37%` cloud) and remove dynamic-salt output drift.
-3. **Host-agent separation (`LOCAL_FIRST`) focuses frontier usage** — your main agent (Codex, Claude Code, Antigravity, etc.) handles blueprints, verification, and clustered escalations while bounded subtasks run on local or lower-cost workers.
 
 ---
 
@@ -72,9 +81,9 @@ All numbers below come directly from reproducible scripts in this repository on 
 > **Synapse is openly a product of vibe coding.** It started from a very practical personal itch — trying to squeeze maximum engineering reliability out of a local GPU while saving expensive cloud coding-agent quota — and was built iteratively through AI-assisted programming.
 >
 > What that means for you:
-> - **What's solid**: Zero external dependencies, loopback-only local HTTP server (nothing phones home), **252 automated tests** verified on both Linux and Windows CI, and reproducible ablation scripts with honest telemetry (never faking unmeasured metrics).
+> - **Runtime and tests.** The core service uses the Python standard library and binds the dashboard to loopback. All 292 tests passed on Windows when EXP-004-L was integrated.
 > - **What's rough**: Some modules are long, abstractions evolved organically, and several docs/UI labels are Chinese-first.
-> - **Why open-source it now**: The empirical results (`100%` pass rate on a 16K local model, `-20.13%` same-model cloud cost) proved too useful to keep private. If you find rough edges, cleaner refactors, or bugs, **Issues, PRs, and candid feedback are warmly welcome** — see [CONTRIBUTING.md](CONTRIBUTING.md).
+> - **Why share it?** Splitting tasks produced different results across models. We welcome benchmarks on your hardware, bug reports and patches. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 
@@ -225,6 +234,8 @@ python compare.py --cache
 python compare.py --ablation --quick
 python pilot_level1.py --worker <LOCAL_ID>
 python experiment_exp003_ablation.py --worker <LOCAL_ID> --judge <JUDGE_ID>
+# EXP-004 offline checks for task packages and cache invalidation. No model calls.
+python exp004_runner.py --gate0
 # Cloud control experiments call real external endpoints; copy benchmarks/pricing.example.json first
 python experiment_exp003_deepseek.py --provider <CONTROL_ID> --pricing my-pricing.json
 ```
@@ -259,6 +270,7 @@ synapse/
 ├── experiment_config.py          # Explicit endpoint selection for experiments
 ├── pilot_level1.py               # Level-1 autonomous engineering pilot
 ├── experiment_exp003_*.py        # EXP-003 factorial ablation & same-model cost benchmarks
+├── exp004_runner.py              # EXP-004 validation, cloud and local benchmarks
 ├── web/                          # Zero-build browser dashboard (HTML/CSS/Vanilla JS)
 ├── benchmarks/                   # 12-task standard benchmark suite & pricing template
 ├── docs/                         # Architecture reference, metrics spec & experiment reports
@@ -273,7 +285,8 @@ synapse/
 ## Documentation & Reports
 
 - **Architecture & Specs**: [V2.1 Architecture Reference (ZH)](docs/V2_ARCHITECTURE.md) · [Telemetry & Metrics Spec (ZH)](docs/METRICS_SPEC.md) · [Research Audit (ZH)](docs/RESEARCH_AUDIT.md)
-- **Empirical Reports**: [EXP-001/002 Report](docs/EXP_001_002_REPORT.md) · [EXP-003 2×2×2 Ablation](docs/EXP_003_ABLATION_REPORT.md) · [EXP-003 Anomalies & Fixes](docs/EXP_003_ANOMALIES_AND_IMPROVEMENTS.md) · [EXP-003 Same-Model Cost Study](docs/EXP_003_DEEPSEEK_REPORT.md)
+- **EXP-004** · [Protocol](docs/EXP_004_PROTOCOL.md) · [DeepSeek Flash cloud report](docs/EXP_004_REPORT.md) · [Neutrino-2 local report (EXP-004-L)](docs/EXP_004_L_REPORT.md)
+- **Earlier reports**: [EXP-001/002 Report](docs/EXP_001_002_REPORT.md) · [EXP-003 2×2×2 Ablation](docs/EXP_003_ABLATION_REPORT.md) · [EXP-003 Anomalies & Fixes](docs/EXP_003_ANOMALIES_AND_IMPROVEMENTS.md) · [EXP-003 Same-Model Cost Study](docs/EXP_003_DEEPSEEK_REPORT.md)
 - **Benchmarks & Integration**: [Standard Benchmark Suite](benchmarks/README.md) · [Pricing Template](benchmarks/pricing.example.json) · [Alpha Testing & Offline Research Guide](docs/ALPHA_TESTING_GUIDE.md) · [Agent Skill Spec](skills/synapse/SKILL.md)
 
 ---
