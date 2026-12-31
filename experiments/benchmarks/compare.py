@@ -14,13 +14,14 @@ import os
 import shutil
 import sqlite3
 import tempfile
-import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import synapse_core.context.assembler as context_assembler
+from synapse_core.context.budget import estimate_tokens
 import synapse_core.core.engine as engine
 import synapse_core.providers.config as providers
 import synapse_core.providers.discovery as discovery_mod
@@ -57,8 +58,11 @@ PROMPT_PREFIX = {
 def ensure_loopback(name, url):
     if not url:
         raise SystemExit(f"{name} 未配置，必须指向本机回环地址")
-    if is_loopback_url(url):
-        return
+    try:
+        if urlsplit(url).scheme in ("http", "https") and is_loopback_url(url):
+            return
+    except ValueError:
+        pass
     raise SystemExit(f"{name} 必须指向本机回环地址，当前为：{url}")
 
 
@@ -88,22 +92,8 @@ def cpu_percent(before):
 
 
 def stop_engine(eng):
-    eng.stopping.set()
-    eng.wake.set()
-    if hasattr(eng, "scheduler") and hasattr(eng.scheduler, "event"):
-        eng.scheduler.event.set()
-    if hasattr(eng, "refresh"):
-        eng.refresh.set()
-    if hasattr(eng, "join_inflight"):
-        eng.join_inflight(timeout=15)
-    threads = [getattr(eng, "worker", None)]
-    if hasattr(eng, "scheduler"):
-        threads.append(getattr(eng.scheduler, "worker", None))
-    for attr in ("monitor_thread", "poller", "watcher"):
-        threads.append(getattr(eng, attr, None))
-    for thread in threads:
-        if isinstance(thread, threading.Thread) and thread.is_alive():
-            thread.join(timeout=15)
+    # Flush and stop the telemetry writer before removing the temporary database.
+    eng.stop(timeout=15)
 
 
 def run_mode(mode, cases):
@@ -253,7 +243,7 @@ def build_cache_cases():
             "label": "B1-providers-docs",
             "title": "整理接口配置公开函数",
             "kind": "docs",
-            "prompt": "仅用 3 行以内列出 providers.py 中主要公开函数名及其一句话职责，不要输出代码块。",
+            "prompt": "仅用 3 行以内列出 providers/config.py 中主要公开函数名及其一句话职责，不要输出代码块。",
             "context": mod_b,
         },
         {
@@ -267,7 +257,7 @@ def build_cache_cases():
             "label": "B2-providers-review",
             "title": "审查接口密钥安全边界",
             "kind": "review",
-            "prompt": "仅用 3 行以内指出 providers.py 在密钥保护或 URL 校验中的 1 个安全边界点，不要输出代码块。",
+            "prompt": "仅用 3 行以内指出 providers/config.py 在密钥保护或 URL 校验中的 1 个安全边界点，不要输出代码块。",
             "context": mod_b,
         },
         {
@@ -401,9 +391,9 @@ def run_cache_variant(name, cases, *, layered, cache_aware, artifact_cache):
 
 def run_local_stress():
     """Run a 6-task real workload on a short-context local model (e.g. 16K):
-    - Tasks 1-3: AST precise extraction on large file engine.py (proves dramatic token reduction)
+    - Tasks 1-3: AST extraction from the executor and worker pool implementations
     - Task 4: DAG dependency (depends_on=[Task 1]) + write_files contract
-    - Task 5: Oversized multi-file prompt (~20K+ raw tokens > 16K window) -> dynamic budget fitting succeeds live!
+    - Task 5: Mixed-language context plus output budget exceeds a 16K window
     - Task 6: Repeat of Task 1 read-only review -> engineering artifact cache hit (0ms)
     """
     root = get_repo_root()
@@ -412,24 +402,24 @@ def run_local_stress():
     pool_rel = "synapse_core/scheduling/worker_pool.py"
     raw_engine_text = (root / eng_rel).read_text(encoding="utf-8")
     raw_engine_chars = len(raw_engine_text)
-    raw_engine_est_tokens = context_assembler.estimate_tokens(raw_engine_text)
+    raw_engine_est_tokens = estimate_tokens(raw_engine_text)
+    raw_claim_chars = len((root / exec_rel).read_text(encoding="utf-8"))
 
-    ctx_claim, meta_claim = context_assembler.assemble_files(
-        [eng_rel], target_functions=["claim"], base_dir=root
+    ctx_claim, _ = context_assembler.assemble_files(
+        [exec_rel], target_functions=["claim"], base_dir=root
     )
-    ctx_select, meta_select = context_assembler.assemble_files(
-        [pool_rel], target_functions=["select_worker_for_task"], base_dir=root
+    ctx_select, _ = context_assembler.assemble_files(
+        [pool_rel], target_functions=["select_worker_for_task", "_score_pool_worker"], base_dir=root
     )
-    ctx_exec, meta_exec = context_assembler.assemble_files(
+    ctx_exec, _ = context_assembler.assemble_files(
         [exec_rel], target_functions=["execute_body"], base_dir=root
     )
 
-    # Deliberately oversized multi-file bundle (> 16,384 tokens raw) to prove real-time dynamic context fitting!
+    # Include prose as well as code so the input plus 4096 output tokens exercises 16K fitting.
     big_files = (
-        "synapse_core/core/engine.py",
+        "README_ZH.md",
+        eng_rel,
         "synapse_core/cli/client.py",
-        "synapse_core/providers/config.py",
-        "synapse_core/cache/artifact_cache.py",
     )
     big_raw = "\n\n".join(
         f"--- 文件: {name} ---\n" + (root / name).read_text(encoding="utf-8")
@@ -437,12 +427,12 @@ def run_local_stress():
     )
     # Trim just under engine's 36000-char field cap while still exceeding 16384 tokens when combined with prompt+cap=4096
     big_ctx = big_raw[:35500]
-    big_raw_est_tokens = context_assembler.estimate_tokens(big_ctx)
+    big_raw_est_tokens = estimate_tokens(big_ctx)
 
     tempdir = Path(tempfile.mkdtemp(prefix="synapse-local-stress-"))
     eng = None
     try:
-        eng = engine.Engine(tempdir / "tasks.sqlite3")
+        eng = engine.Engine(tempdir / "tasks.sqlite3", base_dir=root)
         with eng.connect(True) as db:
             providers.change(db, "select", {"mode": "async" if JEV else "rules", "pool_mode": "single"})
         eng.start()
@@ -459,19 +449,19 @@ def run_local_stress():
         t1 = eng.submit({
             "project": "LocalStress", "kind": "review", "effort": "low",
             "title": "AST精准审查 claim",
-            "prompt": "基于已提取的 Engine.claim 源码，用 2 句话说明它如何同时保证依赖就绪和文件写冲突隔离。",
-            "context": ctx_claim, "read_files": [eng_rel], "target_function": "claim",
+            "prompt": "基于已提取的 TaskExecutor.claim 源码，用 2 句话说明它如何同时保证依赖就绪和文件写冲突隔离。",
+            "context": ctx_claim, "read_files": [exec_rel], "target_function": "claim",
         })
         t2 = eng.submit({
             "project": "LocalStress", "kind": "review", "effort": "low",
-            "title": "AST精准审查 _select_worker_for_task",
-            "prompt": "基于已提取的 _select_worker_for_task 源码，用 2 句话列出它打分选择 Worker 时的主要维度。",
+            "title": "AST精准审查 select_worker_for_task",
+            "prompt": "基于已提取的 select_worker_for_task 和 _score_pool_worker 源码，用 2 句话列出它打分选择 Worker 时的主要维度。",
             "context": ctx_select, "read_files": [pool_rel], "target_function": "select_worker_for_task",
         })
         t3 = eng.submit({
             "project": "LocalStress", "kind": "docs", "effort": "low",
-            "title": "AST精准总结 _execute_body",
-            "prompt": "基于已提取的 _execute_body 源码，用 2 句话总结命中工程结果缓存与调用模型生成的分支区别。",
+            "title": "AST精准总结 execute_body",
+            "prompt": "基于已提取的 execute_body 源码，用 2 句话总结命中工程结果缓存与调用模型生成的分支区别。",
             "context": ctx_exec, "read_files": [exec_rel], "target_function": "execute_body",
         })
         t4 = eng.submit({
@@ -510,8 +500,8 @@ def run_local_stress():
                 t6 = eng.submit({
                     "project": "LocalStress", "kind": "review", "effort": "low",
                     "title": "重复AST审查 claim（验证结果缓存）",
-                    "prompt": "基于已提取的 Engine.claim 源码，用 2 句话说明它如何同时保证依赖就绪和文件写冲突隔离。",
-                    "context": ctx_claim, "read_files": [eng_rel], "target_function": "claim",
+                    "prompt": t1["prompt"],
+                    "context": ctx_claim, "read_files": [exec_rel], "target_function": "claim",
                 })
                 t6_id = t6["id"]
                 tracked.append(t6_id)
@@ -552,10 +542,12 @@ def run_local_stress():
             "ast_compression": {
                 "raw_engine_chars": raw_engine_chars,
                 "raw_engine_est_tokens": raw_engine_est_tokens,
+                "claim_source": exec_rel,
+                "raw_claim_source_chars": raw_claim_chars,
                 "claim_ast_chars": len(ctx_claim),
                 "select_ast_chars": len(ctx_select),
                 "execute_ast_chars": len(ctx_exec),
-                "reduction_pct": round(100 * (1 - len(ctx_claim) / raw_engine_chars), 1),
+                "reduction_pct": round(100 * (1 - len(ctx_claim) / raw_claim_chars), 1),
             },
             "oversized_test": {
                 "submitted_context_chars": len(big_ctx),
@@ -564,8 +556,11 @@ def run_local_stress():
                 "actual_prompt_tokens": by_id[t5["id"]].get("prompt_tokens"),
                 "reason": by_id[t5["id"]]["reason"],
             },
-            "dag_dependency_respected": completion_order.index(t1["id"]) < completion_order.index(t4["id"]),
-            "artifact_cache_hit": bool(by_id[t6_id].get("cache_hit")),
+            "dag_dependency_respected": (
+                t1["id"] in approved and t4["id"] in approved
+                and completion_order.index(t1["id"]) < completion_order.index(t4["id"])
+            ),
+            "artifact_cache_hit": t6_id is not None and bool(by_id[t6_id].get("cache_hit")),
             "all_passed": all(r["status"] == "passed" for r in rows),
             "scheduler": final_st.get("scheduler"),
             "tasks": rows,
