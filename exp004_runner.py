@@ -175,11 +175,21 @@ def _check_resume_engine_compat(
     current_engine_meta: dict[str, Any] | None,
     cp_file: Path,
 ) -> None:
-    """Reject resuming a local run if critical engine/model metadata changed incompatibly."""
-    if not isinstance(prev_run_meta, dict):
-        return
-    prev_eng = _engine_compat_fingerprint(prev_run_meta.get("engine_metadata"))
+    """Reject resuming a local live run if original engine provenance is missing or incompatible."""
+    prev_eng = _engine_compat_fingerprint(
+        prev_run_meta.get("engine_metadata") if isinstance(prev_run_meta, dict) else None
+    )
+    if not prev_eng:
+        raise ResumeMismatchError(
+            f"检查点 {cp_file} 缺少可核验的原始本机引擎配置（run_meta.engine_metadata），"
+            "无法确认前后运行环境一致；已拒绝在本机实跑模式下续跑并保留原文件，请改用新的 --out 输出路径。"
+        )
     cur_eng = _engine_compat_fingerprint(current_engine_meta)
+    if not cur_eng:
+        raise ResumeMismatchError(
+            f"检查点 {cp_file} 记录了本机引擎配置 {prev_eng}，但当前无法获取可比对的本机引擎元数据；"
+            "已拒绝续跑并保留原文件，请确认本机引擎可用或改用新的 --out 输出路径。"
+        )
     if prev_eng == cur_eng:
         return
     mismatches: list[str] = []
@@ -1517,15 +1527,12 @@ def run_pilot_r(
     arms_results: list[dict[str, Any]] = []
     aborted_steps: list[dict[str, Any]] = []
     done_keys: set[tuple[str, str]] = set()
-    current_engine_meta = probe_local_engine_metadata(provider) if (not dry_run and not is_remote) else {}
     resumed_from_existing = False
     prev_r: dict[str, Any] | None = None
     if resume and cp_file and cp_file.is_file():
         prev = json.loads(cp_file.read_text(encoding="utf-8"))
         prev_r = prev.get("pilot_r", prev) if isinstance(prev, dict) else {}
         _validate_resume_checkpoint(prev_r, checkpoint_meta, cp_file)
-        if not dry_run and not is_remote:
-            _check_resume_engine_compat(prev_r.get("run_meta"), current_engine_meta, cp_file)
         resumed_from_existing = True
         prev_arms = list(prev_r.get("arms") or [])
         seen_resumed: set[tuple[str, str]] = set()
@@ -1557,10 +1564,19 @@ def run_pilot_r(
         arms_results = prev_arms
         done_keys = seen_resumed
 
+    pending_r_keys = [k for k in expected_keys if k not in done_keys]
+    if resumed_from_existing and not pending_r_keys:
+        if _validate_only:
+            return {}
+        return copy.deepcopy(prev_r)
+
+    current_engine_meta = probe_local_engine_metadata(provider) if (not dry_run and not is_remote) else {}
+    if resumed_from_existing and not dry_run and not is_remote:
+        _check_resume_engine_compat(prev_r.get("run_meta") if isinstance(prev_r, dict) else None, current_engine_meta, cp_file)
+
     if _validate_only:
         return {}
 
-    pending_r_keys = [k for k in expected_keys if k not in done_keys]
     run_meta, resume_runs, resume_record, base_timestamp = _resolve_resume_provenance(
         resumed_from_existing=resumed_from_existing,
         prev_block=prev_r,
@@ -1979,15 +1995,12 @@ def run_pilot_k(
     arms_out: list[dict[str, Any]] = []
     aborted_records: list[dict[str, Any]] = []
     done_keys: set[tuple[str, str]] = set()
-    current_engine_meta = probe_local_engine_metadata(provider) if (not dry_run and not is_remote) else {}
     resumed_from_existing = False
     prev_k: dict[str, Any] | None = None
     if resume and cp_file and cp_file.is_file():
         prev = json.loads(cp_file.read_text(encoding="utf-8"))
         prev_k = prev.get("pilot_k", prev) if isinstance(prev, dict) else {}
         _validate_resume_checkpoint(prev_k, checkpoint_meta, cp_file)
-        if not dry_run and not is_remote:
-            _check_resume_engine_compat(prev_k.get("run_meta"), current_engine_meta, cp_file)
         resumed_from_existing = True
         prev_arms = list(prev_k.get("arms") or [])
         seen_resumed: set[tuple[str, str]] = set()
@@ -2017,10 +2030,19 @@ def run_pilot_k(
         arms_out = prev_arms
         done_keys = seen_resumed
 
+    pending_k_keys = [k for k in expected_keys if k not in done_keys]
+    if resumed_from_existing and not pending_k_keys:
+        if _validate_only:
+            return {}
+        return copy.deepcopy(prev_k)
+
+    current_engine_meta = probe_local_engine_metadata(provider) if (not dry_run and not is_remote) else {}
+    if resumed_from_existing and not dry_run and not is_remote:
+        _check_resume_engine_compat(prev_k.get("run_meta") if isinstance(prev_k, dict) else None, current_engine_meta, cp_file)
+
     if _validate_only:
         return {}
 
-    pending_k_keys = [k for k in expected_keys if k not in done_keys]
     run_meta, resume_runs, resume_record, base_timestamp = _resolve_resume_provenance(
         resumed_from_existing=resumed_from_existing,
         prev_block=prev_k,
@@ -2984,15 +3006,12 @@ def run_pilot_c(
     deliveries: list[dict[str, Any]] = []
     aborted_deliveries: list[dict[str, Any]] = []
     done_keys: set[tuple[str, str]] = set()
-    current_engine_meta = probe_local_engine_metadata(provider) if (not dry_run and not is_remote) else {}
     resumed_from_existing = False
     prev_block: dict[str, Any] | None = None
     if resume and cp_file and cp_file.is_file():
         prev = json.loads(cp_file.read_text(encoding="utf-8"))
         prev_block = prev.get(report_key, prev) if isinstance(prev, dict) else {}
         _validate_resume_checkpoint(prev_block, checkpoint_meta, cp_file)
-        if not dry_run and not is_remote:
-            _check_resume_engine_compat(prev_block.get("run_meta"), current_engine_meta, cp_file)
         resumed_from_existing = True
         seen_resumed: set[tuple[str, str]] = set()
         expected_key_set = set(expected_keys)
@@ -3035,10 +3054,19 @@ def run_pilot_c(
                         cost.restore_record(req, role=req.get("role") or "worker", require_usage=bool(is_remote))
         done_keys = seen_resumed
 
+    pending_c_keys = [k for k in expected_keys if k not in done_keys]
+    if resumed_from_existing and not pending_c_keys:
+        if _validate_only:
+            return {}
+        return copy.deepcopy(prev_block)
+
+    current_engine_meta = probe_local_engine_metadata(provider) if (not dry_run and not is_remote) else {}
+    if resumed_from_existing and not dry_run and not is_remote:
+        _check_resume_engine_compat(prev_block.get("run_meta") if isinstance(prev_block, dict) else None, current_engine_meta, cp_file)
+
     if _validate_only:
         return {}
 
-    pending_c_keys = [k for k in expected_keys if k not in done_keys]
     run_meta, resume_runs, resume_record, base_timestamp = _resolve_resume_provenance(
         resumed_from_existing=resumed_from_existing,
         prev_block=prev_block,

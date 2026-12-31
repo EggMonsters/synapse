@@ -1193,6 +1193,227 @@ class Exp004CodexReviewRegressionTests(unittest.TestCase):
             self.assertFalse(res_clean["requests"][0]["unclosed"])
             self.assertTrue(res_clean["first_complete_passed"])
 
+    def test_legacy_complete_checkpoints_k_r_c_ds_resume_twice_byte_identical_zero_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            local_ep = {"url": "http://127.0.0.1:8765/v1", "model": "Neutrino-2", "revision": "r1"}
+            judge_ep = {"url": "http://127.0.0.1:8792/v1", "model": "jevk5-4b", "revision": "r1"}
+            eng_v1 = {
+                "engine_brand": "Fermion Studio",
+                "engine_version": "0.3.33",
+                "model": "Neutrino-2",
+                "context_window": 16384,
+                "max_seq": 16384,
+                "kv_label": "Fermion-KV 4-bit (GPU)",
+                "spec_label": "off",
+            }
+            fake_code = self._fake_chat_resp(
+                "### FILE: c01_task_counter/parser.py\n```python\ndef parse_line(s):\n    return None\n```\n"
+            )
+            fake_text = self._fake_chat_resp("concise answer")
+            exp_dir = tmp_path / "exports"
+
+            cases = [
+                ("pilot_k", ["--pilot-k", "--problems", "C01"], None, fake_text, ("run_meta", "resume_runs")),
+                ("pilot_r", ["--pilot-r", "--probes", "LOG"], judge_ep, fake_text, ("run_meta", "resume_runs")),
+                ("pilot_c", ["--pilot-c", "--problems", "C01", "--arms", "L0,L1", "--max-single-tokens", "4096",
+                             "--exec-mode", "export_only", "--export-dir", str(exp_dir)], None, fake_code, ("resume_runs",)),
+                ("pilot_ds", ["--pilot-ds", "--problems", "C01", "--max-single-tokens", "4096",
+                              "--exec-mode", "export_only", "--export-dir", str(exp_dir)], None, fake_code, ("run_meta", "resume_runs")),
+            ]
+
+            for sec_key, base_args, j_ep, resp_obj, strip_keys in cases:
+                cp = tmp_path / f"legacy_{sec_key}.json"
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                        mock.patch.object(r, "resolve_experiment_endpoints", return_value=(local_ep, j_ep, None, False)), \
+                        mock.patch.object(r, "probe_local_engine_metadata", return_value=eng_v1), \
+                        mock.patch.object(r, "sample_gpu_telemetry", return_value=None), \
+                        mock.patch.object(r.models, "decision", return_value=("review", 0.95, None)), \
+                        mock.patch.object(r.models, "pop_decision_margin", return_value=0.5), \
+                        mock.patch.object(r.models, "chat", return_value=resp_obj):
+                    rc_init = r.main(base_args + ["--live", "--out", str(cp)])
+                self.assertEqual(rc_init, 0, sec_key)
+
+                # Simulate historical archive without run_meta and/or resume_runs in compact JSON formatting
+                doc = json.loads(cp.read_text(encoding="utf-8"))
+                for sk in strip_keys:
+                    doc[sec_key].pop(sk, None)
+                cp.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+                raw_before = cp.read_bytes()
+
+                # Two consecutive no-op resumes must exit 0, make zero model/network calls, and stay byte-identical
+                with mock.patch.object(r, "resolve_experiment_endpoints", return_value=(local_ep, j_ep, None, False)), \
+                        mock.patch.object(r, "probe_local_engine_metadata", return_value=eng_v1), \
+                        mock.patch.object(r, "sample_gpu_telemetry", return_value=None), \
+                        mock.patch.object(r.urllib.request, "urlopen", side_effect=AssertionError("network disabled")), \
+                        mock.patch.object(r.models, "chat", side_effect=AssertionError("zero calls permitted")):
+                    for attempt in (1, 2):
+                        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                            rc = r.main(base_args + ["--live", "--resume", "--out", str(cp)])
+                        self.assertEqual(rc, 0, f"{sec_key} attempt {attempt}")
+                        self.assertEqual(cp.read_bytes(), raw_before, f"{sec_key} modified on attempt {attempt}")
+
+    def test_legacy_partial_local_checkpoint_missing_provenance_rejected_single_and_combined(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            local_ep = {"url": "http://127.0.0.1:8765/v1", "model": "Neutrino-2", "revision": "r1"}
+            eng_v1 = {
+                "engine_brand": "Fermion Studio",
+                "engine_version": "0.3.33",
+                "model": "Neutrino-2",
+                "context_window": 16384,
+                "max_seq": 16384,
+            }
+            eng_changed = dict(eng_v1, engine_version="0.9.0", context_window=8192)
+            fake_code = self._fake_chat_resp(
+                "### FILE: c01_task_counter/parser.py\n```python\ndef parse_line(s):\n    return None\n```\n"
+            )
+            fake_text = self._fake_chat_resp("concise answer")
+            exp_dir = tmp_path / "exports"
+
+            # 1) Single-section legacy partial K, R, C lacking engine provenance must exit 2 with zero calls and zero writes
+            single_specs = [
+                ("pilot_k", "arms", ["--pilot-k", "--problems", "C01"], fake_text),
+                ("pilot_r", "arms", ["--pilot-r", "--probes", "LOG"], fake_text),
+                ("pilot_c", "deliveries", ["--pilot-c", "--problems", "C01", "--arms", "L0,L1",
+                                           "--exec-mode", "export_only", "--export-dir", str(exp_dir)], fake_code),
+            ]
+            for sec_key, list_key, base_args, resp_obj in single_specs:
+                cp = tmp_path / f"partial_{sec_key}.json"
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                        mock.patch.object(r, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
+                        mock.patch.object(r, "probe_local_engine_metadata", return_value=eng_v1), \
+                        mock.patch.object(r, "sample_gpu_telemetry", return_value=None), \
+                        mock.patch.object(r.models, "chat", return_value=resp_obj):
+                    self.assertEqual(r.main(base_args + ["--live", "--out", str(cp)]), 0)
+
+                doc = json.loads(cp.read_text(encoding="utf-8"))
+                doc[sec_key][list_key].pop()
+                doc[sec_key]["ok"] = False
+                doc[sec_key].pop("run_meta", None)
+                doc[sec_key].pop("resume_runs", None)
+                cp.write_text(json.dumps(doc), encoding="utf-8")
+                before = cp.read_bytes()
+
+                chat_mock = mock.Mock(return_value=resp_obj)
+                err_buf = io.StringIO()
+                with redirect_stdout(io.StringIO()), redirect_stderr(err_buf), \
+                        mock.patch.object(r, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
+                        mock.patch.object(r, "probe_local_engine_metadata", return_value=eng_changed), \
+                        mock.patch.object(r, "sample_gpu_telemetry", return_value=None), \
+                        mock.patch.object(r.models, "chat", chat_mock):
+                    rc = r.main(base_args + ["--live", "--resume", "--out", str(cp)])
+                self.assertEqual(rc, 2, sec_key)
+                self.assertEqual(chat_mock.call_count, 0, sec_key)
+                self.assertEqual(cp.read_bytes(), before, sec_key)
+                self.assertIn("--out", err_buf.getvalue())
+
+            # 2) Combined checkpoint where one section is valid partial and the other lacks provenance must abort before any call
+            for strip_target in ("pilot_c", "pilot_k"):
+                cp_comb = tmp_path / f"comb_strip_{strip_target}.json"
+                comb_args = [
+                    "--pilot-k", "--pilot-c", "--problems", "C01", "--arms", "L0,L1",
+                    "--live", "--exec-mode", "export_only", "--export-dir", str(exp_dir),
+                    "--out", str(cp_comb),
+                ]
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                        mock.patch.object(r, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
+                        mock.patch.object(r, "probe_local_engine_metadata", return_value=eng_v1), \
+                        mock.patch.object(r, "sample_gpu_telemetry", return_value=None), \
+                        mock.patch.object(r.models, "chat", return_value=fake_code):
+                    self.assertEqual(r.main(comb_args), 0)
+
+                doc = json.loads(cp_comb.read_text(encoding="utf-8"))
+                doc["pilot_k"]["arms"].pop()
+                doc["pilot_k"]["ok"] = False
+                doc["pilot_c"]["deliveries"].pop()
+                doc["pilot_c"]["ok"] = False
+                doc[strip_target].pop("run_meta", None)
+                cp_comb.write_text(json.dumps(doc), encoding="utf-8")
+                before_comb = cp_comb.read_bytes()
+
+                chat_mock = mock.Mock(return_value=fake_code)
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                        mock.patch.object(r, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
+                        mock.patch.object(r, "probe_local_engine_metadata", return_value=eng_v1), \
+                        mock.patch.object(r, "sample_gpu_telemetry", return_value=None), \
+                        mock.patch.object(r.models, "chat", chat_mock):
+                    rc_comb = r.main(comb_args + ["--resume"])
+                self.assertEqual(rc_comb, 2, strip_target)
+                self.assertEqual(chat_mock.call_count, 0, f"sent calls despite {strip_target} missing provenance")
+                self.assertEqual(cp_comb.read_bytes(), before_comb, strip_target)
+
+    def test_new_format_partial_resume_records_added_keys_and_aborted_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cp = tmp_path / "new_partial.json"
+            local_ep = {"url": "http://127.0.0.1:8765/v1", "model": "Neutrino-2", "revision": "r1"}
+            eng_v1 = {
+                "engine_brand": "Fermion Studio",
+                "engine_version": "0.3.33",
+                "model": "Neutrino-2",
+                "context_window": 16384,
+                "max_seq": 16384,
+                "last_decode_tok_s": 40.0,
+            }
+            eng_v1_dyn = dict(eng_v1, last_decode_tok_s=27.5, kv_mb=768)
+            fake_code = self._fake_chat_resp(
+                "### FILE: c01_task_counter/parser.py\n```python\ndef parse_line(s):\n    return None\n```\n"
+            )
+            with mock.patch.object(r, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
+                    mock.patch.object(r, "probe_local_engine_metadata", return_value=eng_v1), \
+                    mock.patch.object(r, "sample_gpu_telemetry", return_value=None), \
+                    mock.patch.object(r, "git_head_sha", return_value="init_sha"), \
+                    mock.patch.object(r.models, "chat", return_value=fake_code):
+                first = r.run_pilot_c(
+                    ["C01"], arms_pair=("L0", "L1"), dry_run=False, checkpoint_path=cp,
+                    exec_mode="export_only", export_dir=tmp_path / "exp0",
+                )
+            self.assertTrue(first["ok"])
+
+            doc = json.loads(cp.read_text(encoding="utf-8"))
+            dropped = doc["pilot_c"]["deliveries"].pop()
+            doc["pilot_c"]["ok"] = False
+            cp.write_text(json.dumps(doc), encoding="utf-8")
+
+            # Resume 1 fails mid-delivery -> aborted_keys populated while initial run_meta stays intact
+            with redirect_stderr(io.StringIO()), \
+                    mock.patch.object(r, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
+                    mock.patch.object(r, "probe_local_engine_metadata", return_value=eng_v1_dyn), \
+                    mock.patch.object(r, "sample_gpu_telemetry", return_value=None), \
+                    mock.patch.object(r, "git_head_sha", return_value="abort_sha"), \
+                    mock.patch.object(r.models, "chat", side_effect=RuntimeError("simulated local fault")):
+                aborted = r.run_pilot_c(
+                    ["C01"], arms_pair=("L0", "L1"), dry_run=False, checkpoint_path=cp,
+                    resume=True, exec_mode="export_only", export_dir=tmp_path / "exp1",
+                )
+            self.assertFalse(aborted["ok"])
+            self.assertEqual(aborted["run_meta"]["git_sha"], "init_sha")
+            self.assertEqual(len(aborted["resume_runs"]), 1)
+            self.assertEqual(aborted["resume_runs"][0]["git_sha"], "abort_sha")
+            self.assertEqual(aborted["resume_runs"][0]["added_keys"], [])
+            self.assertEqual(aborted["resume_runs"][0]["aborted_keys"], [[dropped["problem"], dropped["arm"]]])
+
+            # Resume 2 succeeds -> added_keys populated and prior aborted resume record preserved
+            with redirect_stderr(io.StringIO()), \
+                    mock.patch.object(r, "resolve_experiment_endpoints", return_value=(local_ep, None, None, False)), \
+                    mock.patch.object(r, "probe_local_engine_metadata", return_value=eng_v1_dyn), \
+                    mock.patch.object(r, "sample_gpu_telemetry", return_value=None), \
+                    mock.patch.object(r, "git_head_sha", return_value="final_sha"), \
+                    mock.patch.object(r.models, "chat", return_value=fake_code):
+                completed = r.run_pilot_c(
+                    ["C01"], arms_pair=("L0", "L1"), dry_run=False, checkpoint_path=cp,
+                    resume=True, exec_mode="export_only", export_dir=tmp_path / "exp2",
+                )
+            self.assertTrue(completed["ok"])
+            self.assertEqual(completed["run_meta"]["git_sha"], "init_sha")
+            self.assertEqual(len(completed["resume_runs"]), 2)
+            self.assertEqual(completed["resume_runs"][0]["aborted_keys"], [[dropped["problem"], dropped["arm"]]])
+            self.assertEqual(completed["resume_runs"][1]["git_sha"], "final_sha")
+            self.assertEqual(completed["resume_runs"][1]["added_keys"], [[dropped["problem"], dropped["arm"]]])
+            self.assertEqual(completed["resume_runs"][1]["added_count"], 1)
+            self.assertEqual(completed["resume_runs"][1]["aborted_keys"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
