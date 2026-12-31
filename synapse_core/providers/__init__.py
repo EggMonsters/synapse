@@ -1,0 +1,61 @@
+"""Model provider configuration, HTTP transport, discovery, usage parsing, and adapters."""
+
+from synapse_core.providers.adapter import build_task_messages, chat, generate
+from synapse_core.providers.config import (
+    LEGACY_DEFAULT_JEV_URL,
+    LEGACY_DEFAULT_MODEL_ID,
+    LEGACY_DEFAULT_MODEL_URL,
+    SCHEDULING_MODES,
+    STRATEGY_MODES,
+    available,
+    builtin_endpoints,
+    change,
+    clean,
+    clean_limits,
+    default_limits,
+    env_secret,
+    init,
+    list_models,
+    load,
+    protect,
+    public,
+    resolve,
+    test,
+    with_key,
+)
+from synapse_core.providers.discovery import discover, judge_online, model_catalog
+from synapse_core.providers.http import DirectOnly, request_json
+from synapse_core.providers.usage import UsageInfo, extract_usage
+
+__all__ = [
+    "DirectOnly",
+    "LEGACY_DEFAULT_JEV_URL",
+    "LEGACY_DEFAULT_MODEL_ID",
+    "LEGACY_DEFAULT_MODEL_URL",
+    "SCHEDULING_MODES",
+    "STRATEGY_MODES",
+    "UsageInfo",
+    "available",
+    "build_task_messages",
+    "builtin_endpoints",
+    "change",
+    "chat",
+    "clean",
+    "clean_limits",
+    "default_limits",
+    "discover",
+    "env_secret",
+    "extract_usage",
+    "generate",
+    "init",
+    "judge_online",
+    "list_models",
+    "load",
+    "model_catalog",
+    "protect",
+    "public",
+    "request_json",
+    "resolve",
+    "test",
+    "with_key",
+]
