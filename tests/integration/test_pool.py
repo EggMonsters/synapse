@@ -19,7 +19,9 @@ class WorkerPoolAndContractTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        env_patch = patch.dict(os.environ, {
+        # Restoring os.environ in place drops empty Git config values on Windows.
+        env_patch = patch.object(os, "environ", {
+            **os.environ,
             "SYNAPSE_MODEL_URL": "http://127.0.0.1:19000/v1",
             "SYNAPSE_MODEL": "local-fixture",
         })

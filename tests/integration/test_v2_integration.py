@@ -66,7 +66,8 @@ def _http_call(base_url, path, body=None, headers=None):
 
 class V2ProviderAndRoutingTests(unittest.TestCase):
     def setUp(self):
-        env_fixture = patch.dict(os.environ, {
+        env_fixture = patch.object(os, "environ", {
+            **os.environ,
             "SYNAPSE_MODEL_URL": "http://127.0.0.1:19000/v1",
             "SYNAPSE_MODEL": "local-fixture",
         })
@@ -244,7 +245,8 @@ class V2ProviderAndRoutingTests(unittest.TestCase):
 
 class V2FencingTokenTests(unittest.TestCase):
     def setUp(self):
-        env_fixture = patch.dict(os.environ, {
+        env_fixture = patch.object(os, "environ", {
+            **os.environ,
             "SYNAPSE_MODEL_URL": "http://127.0.0.1:19000/v1",
             "SYNAPSE_MODEL": "local-fixture",
         })
@@ -307,7 +309,8 @@ class V2FencingTokenTests(unittest.TestCase):
 
 class V2SolverEscalationAndExperienceTests(unittest.TestCase):
     def setUp(self):
-        env_fixture = patch.dict(os.environ, {
+        env_fixture = patch.object(os, "environ", {
+            **os.environ,
             "SYNAPSE_MODEL_URL": "http://127.0.0.1:19000/v1",
             "SYNAPSE_MODEL": "local-fixture",
         })

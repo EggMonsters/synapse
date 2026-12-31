@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import sqlite3
 import threading
 import time
@@ -14,6 +13,7 @@ import synapse_core.cache.decision_cache as decision_cache_mod
 import synapse_core.providers.config as provider_config
 import synapse_core.scheduling.judge as judge_mod
 import synapse_core.scheduling.rules as rules_mod
+from synapse_core.scheduling.circuit_breaker import CircuitBreaker
 
 
 def shortcut(db: sqlite3.Connection, task: dict[str, Any]) -> tuple[str, str] | None:
@@ -53,8 +53,9 @@ class Scheduler:
         self.stats: Counter[str] = Counter()
         self.lock = threading.Lock()
         self.active: int | None = None
-        self.failures: Counter[str] = Counter()
-        self.until: Counter[str] = Counter()
+        self.breaker = CircuitBreaker()
+        self.failures = self.breaker.failures
+        self.until = self.breaker.until
 
     def _call_decision(self, prompt: str, deadline: float, judge: dict[str, Any]) -> tuple[str, float | None, int]:
         fn = self._decision_fn or judge_mod.decision
@@ -90,7 +91,7 @@ class Scheduler:
                     "cache_reorders",
                 )
             }
-            cooldown = max(0, math.ceil(self.until[judge["revision"]] - time.monotonic()))
+            cooldown = self.breaker.cooldown_remaining(judge["revision"])
             return dict(
                 stats,
                 ready=ready,
@@ -111,7 +112,7 @@ class Scheduler:
         key = judge["revision"]
         start = time.monotonic()
         with self.lock:
-            if self.until[key] > start:
+            if self.breaker.is_open(key, start):
                 return "", "决策暂时熔断"
             if self.active is not None:
                 return "", "决策模型忙"
@@ -124,8 +125,7 @@ class Scheduler:
             self.record(decision_tokens=tokens)
             if time.monotonic() - start > task["deadline"]:
                 raise TimeoutError()
-            with self.lock:
-                self.failures[key] = 0
+            self.breaker.record_success(key)
             if task["mode"] == "jev_only":
                 conf_txt = f" ({confidence:.0%})" if confidence is not None else ""
                 return kind, f"{judge['name']} 独立决策{conf_txt}"
@@ -146,10 +146,7 @@ class Scheduler:
         ) as exc:
             with self.lock:
                 self.stats["failures"] += 1
-                self.failures[key] += 1
-                if self.failures[key] >= 3:
-                    self.until[key] = time.monotonic() + 60
-                    self.failures[key] = 0
+                self.breaker.record_failure(key)
             return "", "决策超时" if isinstance(exc, TimeoutError) else "决策接口异常"
         finally:
             judge_mod.clear_decision_margin()

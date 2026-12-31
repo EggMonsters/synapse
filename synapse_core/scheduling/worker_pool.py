@@ -13,6 +13,7 @@ import synapse_core.context.budget as budget_mod
 import synapse_core.providers.config as provider_config
 import synapse_core.providers.discovery as discovery_mod
 from synapse_core.common import is_loopback_url
+from synapse_core.scheduling.circuit_breaker import CircuitBreaker
 
 
 def _pending_worker_info(item: dict[str, Any]) -> dict[str, Any]:
@@ -38,8 +39,9 @@ class WorkerPool:
         self.jev: bool = False
         self.workers_info: dict[str, dict[str, Any]] = {}
         self.active_by_worker: Counter[str] = Counter()
-        self.worker_failures: Counter[str] = Counter()
-        self.worker_until: dict[str, float] = {}
+        self.breaker = CircuitBreaker()
+        self.worker_failures = self.breaker.failures
+        self.worker_until = self.breaker.until
         self.last_affinity: dict[str, Any] | None = None
         self.last_affinity_by_worker: dict[str, dict[str, Any]] = {}
 
@@ -172,7 +174,7 @@ class WorkerPool:
         now_t = time.monotonic()
         with self.lock:
             active_copy = dict(self.active_by_worker)
-            until_copy = dict(self.worker_until)
+            until_copy = self.breaker.snapshot_until()
         result = []
         for wid, item in items.items():
             if item.get("protocol") != "chat":
@@ -224,7 +226,7 @@ class WorkerPool:
             return False
         if not preferred and not worker_cfg.get("enabled", True):
             return False
-        if self.worker_until.get(wid, 0) > now_t:
+        if self.breaker.is_open(wid, now_t):
             return False
         conc = int(worker_cfg.get("concurrency") or 1)
         if int(self.active_by_worker[wid]) >= conc:
@@ -345,7 +347,7 @@ class WorkerPool:
 
     def record_success(self, worker_id: str, task: dict[str, Any]) -> None:
         with self.lock:
-            self.worker_failures[worker_id] = 0
+            self.breaker.record_success(worker_id)
             if not task.get("lab"):
                 aff = affinity_mod.task_affinity(task)
                 self.last_affinity = aff
@@ -353,7 +355,4 @@ class WorkerPool:
 
     def record_failure(self, worker_id: str) -> None:
         with self.lock:
-            self.worker_failures[worker_id] += 1
-            if self.worker_failures[worker_id] >= 3:
-                self.worker_until[worker_id] = time.monotonic() + 60
-                self.worker_failures[worker_id] = 0
+            self.breaker.record_failure(worker_id)

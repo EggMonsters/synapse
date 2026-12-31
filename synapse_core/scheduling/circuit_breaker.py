@@ -15,7 +15,8 @@ class CircuitBreaker:
         self.threshold = max(1, int(threshold))
         self.cooldown_seconds = float(cooldown_seconds)
         self.failures: Counter[str] = Counter()
-        self.until: dict[str, float] = {}
+        # Scheduler callers historically read a zero cooldown for unseen keys.
+        self.until: dict[str, float] = Counter()
         self._lock = threading.Lock()
 
     def is_open(self, key: str, now_monotonic: float | None = None) -> bool:

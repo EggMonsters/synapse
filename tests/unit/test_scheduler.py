@@ -12,17 +12,34 @@ import synapse_core.providers.config as providers
 import synapse_core.scheduling.judge as judge_mod
 import synapse_core.scheduling.scheduler as scheduler
 from synapse_core.core.engine import Engine
+from synapse_core.scheduling.circuit_breaker import CircuitBreaker
 
 
 REAL_DECISION = judge_mod.decision
 REAL_GENERATE = adapter_mod.generate
 
 
+class CircuitBreakerTests(unittest.TestCase):
+    def test_success_resets_streak_and_cooldown_expires_per_key(self):
+        breaker = CircuitBreaker()
+        for now in (1, 2):
+            self.assertFalse(breaker.record_failure("a", now))
+        breaker.record_success("a")
+        for now in (3, 4):
+            self.assertFalse(breaker.record_failure("a", now))
+        self.assertTrue(breaker.record_failure("a", 5))
+        self.assertEqual(breaker.cooldown_remaining("a", 5), 60)
+        self.assertFalse(breaker.is_open("b", 5))
+        self.assertTrue(breaker.is_open("a", 64.9))
+        self.assertFalse(breaker.is_open("a", 65))
+        self.assertFalse(breaker.record_failure("a", 66))
+
+
 class SchedulerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        env_patch = patch.dict(os.environ, {"SYNAPSE_JEV_URL": "http://127.0.0.1:19002"})
+        env_patch = patch.object(os, "environ", {**os.environ, "SYNAPSE_JEV_URL": "http://127.0.0.1:19002"})
         env_patch.start()
         self.addCleanup(env_patch.stop)
         self.discover = self._patch("synapse_core.providers.discovery.discover", return_value=dict(
