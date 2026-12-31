@@ -234,7 +234,7 @@ def route(task, profiles):
     return best["effort"], f"同类通过 {best['passed']}/{best['total']}，平均 {best['avg_ms']/1000:.1f} 秒"
 
 
-def generate(task, context, provider):
+def generate(task, context, provider, *, output_cap=None):
     effort = task["selected"]
     if task.get("_raw_direct"):
         parts = [task["prompt"]]
@@ -252,6 +252,10 @@ def generate(task, context, provider):
             layered=task.get("_layered", True),
         )
     cap = 1536 if task["lab"] else 4096
+    if output_cap is not None:
+        if type(output_cap) is not int or not 1 <= output_cap <= 8192:
+            raise ValueError("Invalid experiment output cap")
+        cap = output_cap
     ctx_window = int(task.get("_context_window") or provider.get("context_limit") or 0)
     messages, cap, budget_note = context_assembler.fit_to_context_window(messages, cap, ctx_window)
     timeout = int(provider.get("timeout") or 420)

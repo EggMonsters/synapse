@@ -1584,6 +1584,10 @@ class Engine:
         finally:
             self._release_task_slot(task)
 
+    def _generate(self, task, parent_feedback, provider):
+        """Allow an isolated experiment engine to meter its own generation calls."""
+        return models.generate(task, parent_feedback, provider)
+
     def _execute_body(self, task):
         exec_start_mono = time.perf_counter()
         queue_wait_ms = None
@@ -1914,7 +1918,7 @@ class Engine:
             # Append strategy directive strictly to dynamic user prompt, preserving system prefix cache!
             gen_task["prompt"] = f"{task['prompt']}\n\n{strategy_text}"
         t_gen = time.perf_counter()
-        result = models.generate(gen_task, parent_feedback, provider)
+        result = self._generate(gen_task, parent_feedback, provider)
         gen_wall_ms = round((time.perf_counter() - t_gen) * 1000.0, 2)
         gen_ms = float(result.get("ms") if result.get("ms") is not None else gen_wall_ms)
         with self.claim_lock:
