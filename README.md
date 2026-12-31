@@ -33,6 +33,23 @@ The host agent breaks down the work and reviews the results. Synapse schedules t
 
 ## Benchmark results
 
+### EXP-005 · Two consecutive changes on real open-source repos
+
+[Protocol](docs/EXP_005_PROTOCOL.md) · [Preparation](docs/EXP_005_PREPARATION.md) · [Full report (cloud + local)](docs/EXP_005_REPORT.md)
+
+**Results split sharply by model layer, and gains were modest.** We tested 12 two-stage scenarios across three real Python repositories (`python-dotenv`, `python-semver`, `Click`) in a hardened Docker sandbox (`python:3.12`), comparing an optimized single agent (**A**) against Synapse's default-single-agent candidate policy (**B**, layered prompts, verified read-only review, and cross-file repair without static splitting).
+
+Each primary score counts workflows that passed **all public, hidden, and baseline regression tests in both stages** (automated grading; independent blind review is still pending).
+
+| Model layer (12 pairs each) | A · Single agent | B · Synapse policy | B win / tie / loss (both fail) | Wall time (A → B) | Estimated cost / KV cache |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| DeepSeek Flash (cloud) | 6/12 (50.0%) | **8/12 (66.7%)** | 4 / 6 / 2 (2), `p = 0.6875` | 926.9s → 905.8s (**−2.3%**) | `$0.3071` → `$0.2764` (**−10.0%**); KV hit 4.25% → **58.89%** |
+| Neutrino-2 + Jev (local) | 6/12 (50.0%) | 7/12 (58.3%) | 1 / 11 / 0 (5), `p = 1.0` | 3,014.6s → 3,667.5s (**+21.7%**) | `$0.00` API; KV hit 0.00% → 0.00% |
+
+- **What actually worked**: Moving away from static single-file splitting stopped the EXP-004 local regression, and layered prompts drove real cloud KV cache savings (**−10.0%** estimated peak cost, **−32.5%** cost per primary success) with zero new Stage-2 regressions in either layer.
+- **What stayed unverified**: Across all 48 Stage runs for arm B, repeat-failure independent diagnosis triggered **0 times** and read-only review cache reuse hit **0 times** (0 stale hits). Neither mechanism can claim credit for this run.
+- **What hurt locally**: Sending 1,600-char prompts to CPU `JevK5-4B` hit the 5-second timeout on **40/40** calls (+202s wasted before falling back to rules), and escalating retries to `effort=high` added +487s on `Neutrino-2` for only +1 net win.
+
 ### EXP-004 · When does splitting a coding task help?
 
 [Experimental protocol](docs/EXP_004_PROTOCOL.md) · [Cloud results](docs/EXP_004_REPORT.md) · [Local results (EXP-004-L)](docs/EXP_004_L_REPORT.md)
@@ -72,18 +89,6 @@ Compare strategies within each row. The cloud pass-rate difference was +2.5 perc
 - **Cloud Control (`deepseek-flash`)**: Official DeepSeek API model ID for **`DeepSeek-V4.1-Flash`** (`DeepSeek-V4.1-Flash-1214`, `https://api.deepseek.com/v1`), pricing verified on 2026-12-29 (`$0.006/1M` peak cache hit, `$0.30/1M` miss, `$1.20/1M` output; 50% off-peak).
 
 </details>
-
----
-
-> [!NOTE]
-> ### Honest Disclosure: Built via Vibe Coding
->
-> **Synapse is openly a product of vibe coding.** It started from a very practical personal itch — trying to squeeze maximum engineering reliability out of a local GPU while saving expensive cloud coding-agent quota — and was built iteratively through AI-assisted programming.
->
-> What that means for you:
-> - **Runtime and tests.** The core service uses the Python standard library and binds the dashboard to loopback. All 292 tests passed on Windows when EXP-004-L was integrated.
-> - **What's rough**: Some modules are long, abstractions evolved organically, and several docs/UI labels are Chinese-first.
-> - **Why share it?** Splitting tasks produced different results across models. We welcome benchmarks on your hardware, bug reports and patches. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 

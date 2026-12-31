@@ -1,8 +1,8 @@
 # Contributing to Synapse / 参与贡献指南
 
-Thank you for checking out **Synapse**! Because Synapse was built rapidly through vibe coding and is now entering its open-source cold-start phase, **fresh eyes, honest feedback, bug reports, clean refactors, and benchmark runs on diverse hardware** are all massively helpful.
+Thank you for checking out **Synapse**! **Fresh eyes, honest feedback, bug reports, clean refactors, and benchmark runs on diverse hardware** are all massively helpful.
 
-感谢关注 **Synapse**！本项目由 Vibe Coding 快速迭代而成，正处于开源冷启动阶段，非常欢迎大家提 Bug、晒实测数据、做代码重构或完善跨平台与双语体验。
+感谢关注 **Synapse**！非常欢迎大家提 Bug、晒实测数据、做代码重构或完善跨平台与双语体验。
 
 ---
 
@@ -27,7 +27,7 @@ That's it — Python 3.10+ (3.12 recommended) standard library + Git is all you 
 
 - **Cross-platform polish**: Linux / macOS hardware metrics (`perf_monitor.py`) and end-to-end testing.
 - **English UI & docs**: Translating web console labels (`web/`) and architecture docs (`docs/`) to English alongside Chinese.
-- **Modular refactoring**: Splitting large vibe-coded modules (`engine.py`, `solver.py`, `quality_gates.py`, `web/app.js`) into cleaner units while keeping all 252+ tests green.
+- **Modular refactoring**: Splitting large modules (`engine.py`, `solver.py`, `quality_gates.py`, `web/app.js`) into cleaner units while keeping all tests green.
 - **Hardware & model benchmarks**: Running `benchmarks/standard_suite.json` or `compare.py` on Ollama / vLLM / llama.cpp / Apple Silicon and sharing results via Issues.
 
 ## Pull Request Process
