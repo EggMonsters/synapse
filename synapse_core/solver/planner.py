@@ -594,11 +594,7 @@ def _run_blueprint_preflight(
         import synapse_core.verification.gates as gates_mod
         preflight_fn = getattr(gates_mod, "preflight_test_command", None)
     except Exception:
-        try:
-            import quality_gates
-            preflight_fn = getattr(quality_gates, "preflight_test_command", None)
-        except Exception:
-            preflight_fn = None
+        preflight_fn = None
     if not callable(preflight_fn):
         return
     for spec in normalized_tasks:

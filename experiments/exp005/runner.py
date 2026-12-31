@@ -45,10 +45,9 @@ from experiments.common.checkpoint import (
     utc_now,
 )
 from experiments.common.cost_tracker import BudgetExceededError, CostTracker
-from experiments.common.sandbox import SandboxUnavailableError, to_wsl_path as _to_wsl_path
+from experiments.common.sandbox import SandboxUnavailableError
 from experiments.common.stats import exact_paired_binomial_p
 from experiments.exp005.context_patch import (
-    _normalize_rel_posix,
     apply_patches_atomically,
     build_public_context,
     compute_allowed_diff,
@@ -66,6 +65,33 @@ from experiments.exp005.sandbox import (
     parse_pytest_output,
 )
 from synapse_core.common import get_repo_root
+
+__all__ = [
+    "CHECKPOINT_SCHEMA_VERSION",
+    "DEFAULT_EXP005_IMAGE",
+    "DEFAULT_REVIEW_PROMPT",
+    "DockerSandboxEvaluator",
+    "Exp005InfraError",
+    "Exp005SafetyHalt",
+    "PROTOCOL_VERSION",
+    "ROOT",
+    "TABLES_DIR",
+    "apply_patches_atomically",
+    "build_public_context",
+    "compute_allowed_diff",
+    "compute_context_char_limit",
+    "load_exp005_schedule",
+    "main",
+    "parse_patch_response",
+    "parse_pytest_output",
+    "resolve_exp005_root",
+    "run_exp005",
+    "run_single_arm_workflow",
+    "snapshot_allowed_digest",
+    "summarize_exp005_report",
+    "verify_readonly_answer",
+    "workspace_non_allowed_hashes",
+]
 
 ROOT = get_repo_root()
 TABLES_DIR = ROOT / "benchmarks" / "exp005"

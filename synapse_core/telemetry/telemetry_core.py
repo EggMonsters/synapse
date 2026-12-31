@@ -17,7 +17,7 @@ import re
 import sqlite3
 import threading
 import time
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from synapse_core.common import (
@@ -1105,14 +1105,103 @@ def generate_recommendations(analytics):
     return recs
 
 
+def _matches_cutoff(ts_raw, cutoff_dt):
+    if cutoff_dt is None:
+        return True
+    ts = _parse_ts(ts_raw)
+    return ts is not None and ts >= cutoff_dt
+
+
+def _resolve_allowed_task_ids(nf, all_attempts, all_tel):
+    allowed = None
+    if "strategy" in nf:
+        s_val = nf["strategy"]
+        matched = {a["task_id"] for a in all_attempts if a.get("strategy") == s_val and a.get("task_id") is not None}
+        matched |= {r["task_id"] for r in all_tel if r.get("strategy") == s_val and r.get("task_id") is not None}
+        allowed = matched
+    if "experiment" in nf:
+        e_val = nf["experiment"]
+        matched = {r["task_id"] for r in all_tel if r.get("experiment") == e_val and r.get("task_id") is not None}
+        allowed = matched if allowed is None else (allowed & matched)
+    return allowed
+
+
+def _filter_tasks(all_tasks, nf, cutoff_dt, allowed_task_ids):
+    tasks = []
+    for t in all_tasks:
+        if "project" in nf and (t.get("project") or "") != nf["project"]:
+            continue
+        if "model" in nf and (t.get("model") or "") != nf["model"]:
+            continue
+        if "kind" in nf and (t.get("kind") or "") != nf["kind"]:
+            continue
+        if not _matches_cutoff(t.get("created"), cutoff_dt):
+            continue
+        if allowed_task_ids is not None and t.get("id") not in allowed_task_ids:
+            continue
+        tasks.append(t)
+    return tasks
+
+
+def _filter_attempts(all_attempts, all_tasks_by_id, nf, cutoff_dt, filtered_task_ids):
+    attempts = []
+    for a in all_attempts:
+        tid = a.get("task_id")
+        parent_task = all_tasks_by_id.get(tid) if tid is not None else None
+        if "strategy" in nf and (a.get("strategy") or "") != nf["strategy"]:
+            continue
+        if "model" in nf and (a.get("model") or "") != nf["model"]:
+            continue
+        if "project" in nf and (not parent_task or (parent_task.get("project") or "") != nf["project"]):
+            continue
+        if "kind" in nf and (not parent_task or (parent_task.get("kind") or "") != nf["kind"]):
+            continue
+        if "experiment" in nf and tid not in filtered_task_ids:
+            continue
+        if not _matches_cutoff(a.get("created"), cutoff_dt):
+            continue
+        attempts.append(a)
+    return attempts
+
+
+def _filter_tel_records(all_tel, nf, cutoff_dt):
+    out = []
+    for r in all_tel:
+        if any(k in nf and (r.get(k) or "") != nf[k] for k in ("project", "model", "kind", "strategy", "experiment")):
+            continue
+        if not _matches_cutoff(r.get("ts"), cutoff_dt):
+            continue
+        out.append(r)
+    return out
+
+
+def _filter_escalations(all_escalations, nf, cutoff_dt, has_task_scope_filter, filtered_task_ids):
+    check_task_ids = has_task_scope_filter and any(k in nf for k in ("model", "kind", "strategy", "experiment"))
+    out = []
+    for e in all_escalations:
+        if "project" in nf and (e.get("project") or "") != nf["project"]:
+            continue
+        if not _matches_cutoff(e.get("created"), cutoff_dt):
+            continue
+        if check_task_ids and not (set(_parse_json_list(e.get("task_ids"))) & filtered_task_ids):
+            continue
+        out.append(e)
+    return out
+
+
+def _filter_project_dated(rows, nf, cutoff_dt):
+    return [
+        row for row in rows
+        if ("project" not in nf or (row.get("project") or "") == nf["project"])
+        and _matches_cutoff(row.get("created"), cutoff_dt)
+    ]
+
+
 def _load_filtered_dataset(db, filters=None):
     """Load and filter tables safely, tolerating missing optional tables/columns."""
     nf = _normalize_filters(filters)
-    cutoff_dt = None
-    cutoff_day = None
-    if "days" in nf:
-        cutoff_dt = datetime.now(timezone.utc) - timedelta(days=nf["days"])
-        cutoff_day = cutoff_dt.strftime("%Y-%m-%d")
+    cutoff_dt = (datetime.now(timezone.utc) - timedelta(days=nf["days"])) if "days" in nf else None
+    cutoff_day = cutoff_dt.strftime("%Y-%m-%d") if cutoff_dt is not None else None
 
     table_names = (
         "tasks",
@@ -1132,7 +1221,6 @@ def _load_filtered_dataset(db, filters=None):
 
     all_tasks = _fetch_dicts(db, "SELECT * FROM tasks ORDER BY id ASC") if exists["tasks"] else []
     all_tasks_by_id = {t.get("id"): t for t in all_tasks}
-
     all_attempts = _fetch_dicts(db, "SELECT * FROM attempts ORDER BY id ASC") if exists["attempts"] else []
     all_tel = _fetch_dicts(db, "SELECT * FROM telemetry_records ORDER BY id ASC") if exists["telemetry_records"] else []
     all_escalations = _fetch_dicts(db, "SELECT * FROM escalations ORDER BY id ASC") if exists["escalations"] else []
@@ -1142,155 +1230,27 @@ def _load_filtered_dataset(db, filters=None):
     all_usage = _fetch_dicts(db, "SELECT * FROM worker_usage ORDER BY day DESC, worker ASC") if exists["worker_usage"] else []
     all_artifacts = _fetch_dicts(db, "SELECT * FROM artifact_cache ORDER BY created DESC") if exists["artifact_cache"] else []
 
-    # Task ID sets constrained by strategy / experiment filters (which live in attempts / telemetry_records)
-    allowed_task_ids = None
-    if "strategy" in nf:
-        s_val = nf["strategy"]
-        matched = set()
-        for a in all_attempts:
-            if a.get("strategy") == s_val and a.get("task_id") is not None:
-                matched.add(a["task_id"])
-        for r in all_tel:
-            if r.get("strategy") == s_val and r.get("task_id") is not None:
-                matched.add(r["task_id"])
-        allowed_task_ids = matched
-
-    if "experiment" in nf:
-        e_val = nf["experiment"]
-        matched = {
-            r["task_id"]
-            for r in all_tel
-            if r.get("experiment") == e_val and r.get("task_id") is not None
-        }
-        allowed_task_ids = matched if allowed_task_ids is None else (allowed_task_ids & matched)
-
-    tasks = []
-    for t in all_tasks:
-        if "project" in nf and (t.get("project") or "") != nf["project"]:
-            continue
-        if "model" in nf and (t.get("model") or "") != nf["model"]:
-            continue
-        if "kind" in nf and (t.get("kind") or "") != nf["kind"]:
-            continue
-        if cutoff_dt is not None:
-            ts = _parse_ts(t.get("created"))
-            if ts is None or ts < cutoff_dt:
-                continue
-        if allowed_task_ids is not None and t.get("id") not in allowed_task_ids:
-            continue
-        tasks.append(t)
-
+    allowed_task_ids = _resolve_allowed_task_ids(nf, all_attempts, all_tel)
+    tasks = _filter_tasks(all_tasks, nf, cutoff_dt, allowed_task_ids)
     filtered_task_ids = {t.get("id") for t in tasks}
     has_task_scope_filter = any(k in nf for k in ("project", "model", "kind", "strategy", "experiment"))
 
-    attempts = []
-    for a in all_attempts:
-        tid = a.get("task_id")
-        parent_task = all_tasks_by_id.get(tid) if tid is not None else None
-        if "strategy" in nf and (a.get("strategy") or "") != nf["strategy"]:
-            continue
-        if "model" in nf and (a.get("model") or "") != nf["model"]:
-            continue
-        if "project" in nf:
-            if not parent_task or (parent_task.get("project") or "") != nf["project"]:
-                continue
-        if "kind" in nf:
-            if not parent_task or (parent_task.get("kind") or "") != nf["kind"]:
-                continue
-        if "experiment" in nf and tid not in filtered_task_ids:
-            continue
-        if cutoff_dt is not None:
-            ts = _parse_ts(a.get("created"))
-            if ts is None or ts < cutoff_dt:
-                continue
-        attempts.append(a)
-
-    tel_records = []
-    for r in all_tel:
-        if "project" in nf and (r.get("project") or "") != nf["project"]:
-            continue
-        if "model" in nf and (r.get("model") or "") != nf["model"]:
-            continue
-        if "kind" in nf and (r.get("kind") or "") != nf["kind"]:
-            continue
-        if "strategy" in nf and (r.get("strategy") or "") != nf["strategy"]:
-            continue
-        if "experiment" in nf and (r.get("experiment") or "") != nf["experiment"]:
-            continue
-        if cutoff_dt is not None:
-            ts = _parse_ts(r.get("ts"))
-            if ts is None or ts < cutoff_dt:
-                continue
-        tel_records.append(r)
-
-    escalations = []
-    for e in all_escalations:
-        if "project" in nf and (e.get("project") or "") != nf["project"]:
-            continue
-        if cutoff_dt is not None:
-            ts = _parse_ts(e.get("created"))
-            if ts is None or ts < cutoff_dt:
-                continue
-        if has_task_scope_filter and any(k in nf for k in ("model", "kind", "strategy", "experiment")):
-            etids = set(_parse_json_list(e.get("task_ids")))
-            if not (etids & filtered_task_ids):
-                continue
-        escalations.append(e)
-
-    plans = []
-    for p in all_plans:
-        if "project" in nf and (p.get("project") or "") != nf["project"]:
-            continue
-        if cutoff_dt is not None:
-            ts = _parse_ts(p.get("created"))
-            if ts is None or ts < cutoff_dt:
-                continue
-        plans.append(p)
-
-    plan_reqs = []
-    for pr in all_plan_reqs:
-        if "project" in nf and (pr.get("project") or "") != nf["project"]:
-            continue
-        if cutoff_dt is not None:
-            ts = _parse_ts(pr.get("created"))
-            if ts is None or ts < cutoff_dt:
-                continue
-        plan_reqs.append(pr)
-
-    events = []
-    for ev in all_events:
-        if cutoff_dt is not None:
-            ts = _parse_ts(ev.get("ts"))
-            if ts is None or ts < cutoff_dt:
-                continue
-        if has_task_scope_filter:
-            tid = ev.get("task_id")
-            if tid is not None and tid not in filtered_task_ids:
-                continue
-        events.append(ev)
-
-    artifacts = []
-    for art in all_artifacts:
-        if "project" in nf and (art.get("project") or "") != nf["project"]:
-            continue
-        if "model" in nf and (art.get("model") or "") != nf["model"]:
-            continue
-        if "kind" in nf and (art.get("kind") or "") != nf["kind"]:
-            continue
-        artifacts.append(art)
-
-    usage_period = []
-    for u in all_usage:
-        if cutoff_day is not None and (u.get("day") or "") < cutoff_day:
-            continue
-        usage_period.append(u)
-
-    experiments = list_experiments(
-        db,
-        limit=20,
-        name=nf.get("experiment"),
-        cutoff_dt=cutoff_dt,
-    )
+    attempts = _filter_attempts(all_attempts, all_tasks_by_id, nf, cutoff_dt, filtered_task_ids)
+    tel_records = _filter_tel_records(all_tel, nf, cutoff_dt)
+    escalations = _filter_escalations(all_escalations, nf, cutoff_dt, has_task_scope_filter, filtered_task_ids)
+    plans = _filter_project_dated(all_plans, nf, cutoff_dt)
+    plan_reqs = _filter_project_dated(all_plan_reqs, nf, cutoff_dt)
+    events = [
+        ev for ev in all_events
+        if _matches_cutoff(ev.get("ts"), cutoff_dt)
+        and (not has_task_scope_filter or ev.get("task_id") is None or ev.get("task_id") in filtered_task_ids)
+    ]
+    artifacts = [
+        art for art in all_artifacts
+        if not any(k in nf and (art.get(k) or "") != nf[k] for k in ("project", "model", "kind"))
+    ]
+    usage_period = [u for u in all_usage if cutoff_day is None or (u.get("day") or "") >= cutoff_day]
+    experiments = list_experiments(db, limit=20, name=nf.get("experiment"), cutoff_dt=cutoff_dt)
 
     return {
         "filters": nf,

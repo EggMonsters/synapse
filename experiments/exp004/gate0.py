@@ -16,7 +16,6 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-import experiments.common.checkpoint as checkpoint_mod
 import experiments.common.sandbox as sandbox_mod
 import synapse_core.cache.artifact_cache as artifact_cache
 import synapse_core.cache.prefix as prefix_mod

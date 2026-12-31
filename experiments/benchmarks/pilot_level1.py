@@ -30,7 +30,6 @@ import argparse
 import ast
 import json
 import re
-import sys
 import tempfile
 import textwrap
 import time
@@ -41,7 +40,6 @@ import experiments.common.config as endpoints
 import synapse_core.cache.prefix as cache_manager
 import synapse_core.context.assembler as context_assembler
 import synapse_core.execution.worktree as workspace_iso
-import synapse_core.solver as solver
 import synapse_core.solver.planner as planner
 import synapse_core.telemetry.telemetry_core as telemetry
 import synapse_core.verification.gates as quality_gates
