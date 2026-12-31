@@ -6,13 +6,14 @@ a live database.  Every backup ``<stem>-<timestamp>-<label>.sqlite3`` has a
 sidecar ``<same name>.json`` holding SHA-256 and metadata.
 """
 
-import hashlib
 import json
 import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+
+from synapse_core.common import atomic_write_json, sha256_file as _sha256
 
 SUFFIX = ".sqlite3"
 META_SUFFIX = ".json"
@@ -31,14 +32,6 @@ def _now():
 def _meta_path(backup_path):
     p = Path(backup_path)
     return p.with_name(p.name + META_SUFFIX)
-
-
-def _sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def _clean_label(label):
@@ -64,9 +57,7 @@ def _copy(src_conn, dest_path, *, finalize_delete_mode=False):
 
 
 def _write_json_atomic(path, data):
-    tmp = path.with_name(path.name + ".part")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-    tmp.replace(path)
+    atomic_write_json(path, data, indent=2, sort_keys=True, suffix=".part")
 
 
 def _read_meta(backup_path):

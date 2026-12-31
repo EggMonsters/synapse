@@ -7,7 +7,13 @@ engine.py, scheduler.py, synapse.py, and the Synapse Dashboard.
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+
+from synapse_core.common import (
+    FILE_HEADER_RE as _FILE_HEADER_RE,
+    parse_json_list as _parse_json_list,
+    truncate_text as _truncate,
+    utc_now as now,
+)
 
 STRATEGY_MODES = ("LOCAL_FIRST", "BALANCED", "FAST")
 DEFAULT_STRATEGY_MODE = "LOCAL_FIRST"
@@ -136,7 +142,6 @@ _EARLY_ERROR_STAGE = frozenset({"syntax", "import_error"})
 _LATER_ERROR_STAGE = frozenset({"assertion", "runtime"})
 _NON_PROGRESS_ERROR_TYPES = frozenset({"empty_output", "timeout", "context_overflow", "needs_decomposition"})
 
-_FILE_HEADER_RE = re.compile(r"^---\s*文件:\s*(.+?)\s*---$", re.MULTILINE)
 _TB_FILE_RE = re.compile(r'File\s+"([^"]+)",\s+line\s+(\d+)(?:,\s+in\s+([\w.<>]+))?')
 _HEX_ADDR_RE = re.compile(r"0x[0-9a-fA-F]{4,}")
 _ISO_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?")
@@ -204,11 +209,6 @@ _RUNTIME_RE = re.compile(
     r"sqlite3\.\w*Error|Traceback \(most recent call last\)|HTTP\s+[45]\d\d|运行时错误|执行异常",
     re.IGNORECASE,
 )
-
-
-def now():
-    """Return current UTC ISO-8601 timestamp with millisecond precision."""
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def init(db):
@@ -295,18 +295,6 @@ def _as_dict(obj):
     return dict(obj)
 
 
-def _parse_json_list(raw):
-    if isinstance(raw, (list, tuple)):
-        return list(raw)
-    if not raw or not isinstance(raw, str):
-        return []
-    try:
-        parsed = json.loads(raw)
-        return parsed if isinstance(parsed, list) else []
-    except ValueError:
-        return []
-
-
 def _normalize_paths(raw):
     items = _parse_json_list(raw)
     out = []
@@ -322,13 +310,6 @@ def _normalize_paths(raw):
             out.append(norm)
     out.sort()
     return out
-
-
-def _truncate(text, max_len):
-    text = (text or "").strip()
-    if max_len <= 0 or len(text) <= max_len:
-        return text
-    return text[: max_len - 1].rstrip() + "…" if max_len > 1 else "…"
 
 
 def mode_policy(mode=DEFAULT_STRATEGY_MODE):

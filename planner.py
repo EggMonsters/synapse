@@ -13,10 +13,18 @@ import fnmatch
 import heapq
 import json
 from collections import defaultdict
-from datetime import datetime, timezone
 from pathlib import PurePosixPath
 
 import context_assembler
+from synapse_core.common import (
+    clean_path_list as _clean_path_list,
+    cursor_dicts as _fetchall_dicts,
+    cursor_one_dict as _fetchone_dict,
+    parse_json_list as _parse_json_list,
+    table_columns as _table_columns,
+    table_exists as _table_exists,
+    utc_now as now,
+)
 
 PLAN_LEVELS = ("L0", "L1", "L2", "L3")
 VALID_KINDS = ("auto", "plan", "code", "fix", "review", "docs")
@@ -30,10 +38,6 @@ _RISK_MAP_LIST_KEYS = frozenset({
     "protected_paths", "protected", "high_risk", "critical", "locked_paths", "paths",
 })
 _NON_PROTECTED_VALUES = frozenset({"low", "none", "ignore", "safe", ""})
-
-
-def now():
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def init(db):
@@ -68,46 +72,6 @@ def init(db):
     """)
     db.execute("CREATE INDEX IF NOT EXISTS idx_plans_project_status ON plans(project, status)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_plan_requests_project_status ON plan_requests(project, status)")
-
-
-def _table_exists(db, table_name):
-    row = db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-        (table_name,),
-    ).fetchone()
-    return row is not None
-
-
-def _table_columns(db, table_name):
-    if not _table_exists(db, table_name):
-        return set()
-    rows = db.execute(f"PRAGMA table_info({table_name})").fetchall()
-    return {row[1] for row in rows}
-
-
-def _fetchall_dicts(cursor):
-    cols = [col[0] for col in (cursor.description or ())]
-    return [dict(zip(cols, row)) for row in cursor.fetchall()]
-
-
-def _fetchone_dict(cursor):
-    row = cursor.fetchone()
-    if row is None:
-        return None
-    cols = [col[0] for col in (cursor.description or ())]
-    return dict(zip(cols, row))
-
-
-def _parse_json_list(value):
-    if isinstance(value, list):
-        return value
-    if not value or not isinstance(value, str):
-        return []
-    try:
-        parsed = json.loads(value)
-        return parsed if isinstance(parsed, list) else []
-    except ValueError:
-        return []
 
 
 def _parse_json_maybe(value):
@@ -150,32 +114,6 @@ def _normalize_path(raw):
     while norm.startswith("./"):
         norm = norm[2:]
     return norm
-
-
-def _clean_path_list(raw, name, limit=40):
-    if raw is None or raw == "":
-        return []
-    if isinstance(raw, str):
-        try:
-            parsed = json.loads(raw)
-            if isinstance(parsed, list):
-                raw = parsed
-            else:
-                raw = [s.strip() for s in raw.splitlines() if s.strip()]
-        except ValueError:
-            raw = [s.strip() for s in raw.splitlines() if s.strip()]
-    if not isinstance(raw, list) or len(raw) > limit:
-        raise ValueError(f"{name} 必须是最多 {limit} 项的路径列表")
-    out = []
-    seen = set()
-    for item in raw:
-        if not isinstance(item, str) or len(item) > 300:
-            raise ValueError(f"{name} 包含无效路径")
-        norm = _normalize_path(item)
-        if norm and norm not in seen:
-            seen.add(norm)
-            out.append(norm)
-    return out
 
 
 def _clean_int_deps(raw, name="depends_on", limit=30):

@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "synapse-local"
+version = "2.1.0"
+description = "Local-first, zero-dependency AI engineering task controller and multi-model orchestration framework"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/EggMonsters/synapse"
+Repository = "https://github.com/EggMonsters/synapse"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["synapse_core*", "experiments*"]

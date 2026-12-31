@@ -31,6 +31,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from synapse_core.common import strip_matching_quotes as _strip_outer_quotes
+
 # ---------------------------------------------------------------------------
 # 1. Permission Tiers L0-L6
 # ---------------------------------------------------------------------------
@@ -677,12 +679,6 @@ def _has_unquoted_shell_meta(cmd: str) -> str | None:
                 return f"检测到禁止的 Shell 管道/重定向/串联元字符：{tok}"
         i += 1
     return None
-
-
-def _strip_outer_quotes(token: str) -> str:
-    if len(token) >= 2 and token[0] == token[-1] and token[0] in ('"', "'"):
-        return token[1:-1]
-    return token
 
 
 def _tokenize_command(argv_or_cmd: str | Sequence[str]) -> tuple[list[str], str]:

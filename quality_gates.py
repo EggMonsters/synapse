@@ -25,6 +25,16 @@ from typing import Any
 
 import cache_manager
 import workspace_iso
+from synapse_core.common import (
+    HEADER_SUFFIX_RE as _CTX_SUFFIX_RE,
+    LINE_RANGE_RE as _LINE_RANGE_RE,
+    append_reason as _append_reason,
+    fetch_dicts as _fetch_dicts,
+    parse_json_list as _parse_json_list,
+    strip_matching_quotes as _strip_matching_quotes,
+    table_columns as _table_columns,
+    utc_now as now,
+)
 
 GATE_LEVELS = ("L1", "L2", "L3", "L4", "L5")
 TEST_GATE_LEVELS = ("L2", "L3", "L4", "L5")
@@ -41,8 +51,6 @@ INVALIDATION_REASON = "架构基线变更，需重新核对或规划"
 PROTECTED_TEST_VIOLATION_MSG = "受保护验收测试禁止擅自修改"
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-_CTX_SUFFIX_RE = re.compile(r"\s+\((?:L\d+-L\d+|AST:[^)]+)\)\s*$")
-_LINE_RANGE_RE = re.compile(r"^(.*):(\d+)-(\d+)$")
 _TASK_WT_RE = re.compile(r"^task-(\d+)$")
 
 # Unittest output patterns
@@ -150,11 +158,6 @@ _PYTEST_OPTS_WITH_ARG = frozenset({
 })
 
 
-def now() -> str:
-    """UTC ISO-8601 timestamp matching Synapse database conventions."""
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-
-
 def normalize_path(raw: Any) -> str:
     """Normalize a repo-relative file path to clean POSIX form.
 
@@ -209,29 +212,6 @@ def _normalize_path_list(raw: Any) -> list[str]:
             seen.add(norm)
             out.append(norm)
     return out
-
-
-def _parse_json_list(raw: Any) -> list[Any]:
-    if isinstance(raw, list):
-        return raw
-    if not raw or not isinstance(raw, str):
-        return []
-    try:
-        parsed = json.loads(raw)
-        return parsed if isinstance(parsed, list) else []
-    except ValueError:
-        return []
-
-
-def _fetch_dicts(db: Any, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-    cur = db.execute(sql, params)
-    cols = [col[0] for col in (cur.description or ())]
-    return [dict(zip(cols, row)) for row in cur.fetchall()]
-
-
-def _table_columns(db: Any, table: str) -> set[str]:
-    rows = _fetch_dicts(db, f"PRAGMA table_info({table})")
-    return {str(r["name"]) for r in rows if "name" in r}
 
 
 def _match_glob(path_norm: str, pattern_raw: str) -> bool:
@@ -690,12 +670,6 @@ def _last_diagnostic_line(stdout: str, stderr: str) -> str:
                             "RuntimeError", "FAILED", "ERROR:", "FAIL:", "E   ")):
             return line[:180]
     return lines[-1][:180] if lines else ""
-
-
-def _strip_matching_quotes(token: str) -> str:
-    if len(token) >= 2 and token[0] == token[-1] and token[0] in ('"', "'"):
-        return token[1:-1]
-    return token
 
 
 def _split_command_tokens(command: str | list[str] | tuple[str, ...]) -> list[str] | None:
@@ -1600,15 +1574,6 @@ def run_test_gate(
         "stdout": stdout,
         "stderr": stderr,
     }
-
-
-def _append_reason(existing: str, addition: str) -> str:
-    cur = (existing or "").strip()
-    if not addition:
-        return cur
-    if addition in cur:
-        return cur
-    return f"{cur} · {addition}" if cur else addition
 
 
 def _infer_repo_dir(worktrees_dir: Path, repo_dir: str | Path | None = None) -> Path | None:

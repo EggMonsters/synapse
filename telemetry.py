@@ -10,7 +10,6 @@ Design invariants:
 
 import csv
 import io
-import ipaddress
 import json
 import os
 import queue
@@ -20,7 +19,16 @@ import threading
 import time
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlsplit
+
+from synapse_core.common import (
+    fetch_dicts as _fetch_dicts,
+    is_loopback_url,
+    parse_iso_ts as _parse_ts,
+    parse_json_list as _parse_json_list,
+    table_exists as _table_exists,
+    today_utc,
+    utc_now as now,
+)
 
 TELEMETRY_COLUMNS = (
     "ts",
@@ -256,27 +264,6 @@ METRIC_DEFINITIONS = {
 }
 
 
-def now():
-    """Return current UTC ISO-8601 timestamp with millisecond precision."""
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-
-
-def today_utc():
-    """Return current UTC date string YYYY-MM-DD."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
-
-
-def is_loopback_url(url):
-    """Return True if URL targets localhost / loopback interface."""
-    host = (urlsplit(url or "").hostname or "").strip().lower()
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
 def redact_text(value, max_len=None):
     """Redact API keys, credentials, and control characters from a string."""
     if value is None:
@@ -423,49 +410,6 @@ def init(db):
     db.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_project_ts ON telemetry_records(project, ts)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_experiment ON telemetry_records(experiment)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_experiments_created ON experiments(created)")
-
-
-def _table_exists(db, name):
-    row = db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-        (name,),
-    ).fetchone()
-    return row is not None
-
-
-def _fetch_dicts(db, sql, params=()):
-    cur = db.execute(sql, params)
-    cols = [d[0] for d in cur.description] if cur.description else []
-    return [dict(zip(cols, row)) for row in cur.fetchall()]
-
-
-def _parse_ts(value):
-    if not value or not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
-
-
-def _parse_json_list(value):
-    if isinstance(value, list):
-        return value
-    if not value or not isinstance(value, str):
-        return []
-    try:
-        parsed = json.loads(value)
-        return parsed if isinstance(parsed, list) else []
-    except ValueError:
-        return []
 
 
 def prune(db, keep_days=90, max_rows=50000):

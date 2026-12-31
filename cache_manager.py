@@ -9,12 +9,20 @@ Covers four cooperating mechanisms without heavy external dependencies:
 
 import hashlib
 import json
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 
 import models
 import project_memory
+from synapse_core.common import (
+    FILE_HEADER_RE,
+    HEADER_SUFFIX_RE as _HEADER_SUFFIX_RE,
+    LINE_RANGE_RE as _LINE_RANGE_RE,
+    cursor_one_dict as _cursor_dict,
+    extract_context_files as extract_files,
+    normalize_rel_path as _normalize_file_path,
+    utc_now as now,
+)
 
 HIGH_RISK_WORDS = (
     "架构", "重构", "迁移", "跨模块", "安全", "权限", "加密", "数据库", "事务", "并发",
@@ -22,17 +30,10 @@ HIGH_RISK_WORDS = (
 )
 ARTIFACT_KINDS = frozenset({"plan", "review", "docs"})
 ARTIFACT_TTL_SECONDS = 7 * 86400
-FILE_HEADER_RE = re.compile(r"^---\s*文件:\s*(.+?)\s*---$", re.MULTILINE)
-_HEADER_SUFFIX_RE = re.compile(r"\s+\((?:L\d+-L\d+|AST:[^)]+)\)\s*$")
-_LINE_RANGE_RE = re.compile(r"^(.*):(\d+)-(\d+)$")
 SYSTEM_PROMPT = (
     "你是 Synapse 的工程助手。请严格遵循用户指定的输出格式与约束，默认使用简体中文作答。"
     "只提供可核验的分析、方案或代码建议，严禁声称已经修改本地文件、执行命令或运行测试。"
 )
-
-
-def now():
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def init(db):
@@ -77,12 +78,6 @@ def normalize_context(context):
     blocks.sort(key=lambda item: (item[0], item[1]))
     parts = ([prefix] if prefix else []) + [b[2] for b in blocks]
     return "\n\n".join(parts)
-
-
-def extract_files(text):
-    if not isinstance(text, str) or not text:
-        return ()
-    return tuple(sorted({m.group(1).strip() for m in FILE_HEADER_RE.finditer(text) if m.group(1).strip()}))
 
 
 def context_hash(context):
@@ -306,19 +301,6 @@ def artifact_key(task):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _normalize_file_path(raw):
-    if not isinstance(raw, str):
-        return ""
-    text = _HEADER_SUFFIX_RE.sub("", raw.strip()).strip()
-    m = _LINE_RANGE_RE.match(text)
-    if m and int(m.group(2)) >= 1 and int(m.group(3)) >= int(m.group(2)):
-        text = m.group(1).strip()
-    text = text.replace("\\", "/")
-    while text.startswith("./"):
-        text = text[2:]
-    return text.rstrip("/")
-
-
 def _task_referenced_files(task):
     """Collect normalized file paths from task.read_files and context headers."""
     paths = []
@@ -410,15 +392,6 @@ def _parse_stored_file_hashes(raw):
     return {}
 
 
-def _cursor_dict(cursor, row):
-    if row is None:
-        return None
-    if isinstance(row, dict):
-        return row
-    cols = [col[0] for col in (cursor.description or ())]
-    return dict(zip(cols, row))
-
-
 def store_artifact(db, task, base_dir=None):
     """Persist an approved read-only task output along with referenced file hashes."""
     key = artifact_key(task)
@@ -459,7 +432,7 @@ def lookup_artifact(db, task, ttl_seconds=ARTIFACT_TTL_SECONDS, base_dir=None):
     if not key:
         return None
     cur = db.execute("SELECT * FROM artifact_cache WHERE key=?", (key,))
-    row = _cursor_dict(cur, cur.fetchone())
+    row = _cursor_dict(cur)
     if not row or not row.get("output"):
         return None
     if ttl_seconds is not None and row.get("created"):

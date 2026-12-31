@@ -36,6 +36,12 @@ from pathlib import Path
 
 import solver
 import telemetry
+from synapse_core.common import (
+    fetch_dicts as _fetch_dicts,
+    parse_iso_ts as _parse_ts,
+    table_exists as _table_exists,
+    utc_now as now,
+)
 
 SCHEMA_VERSION = "synapse.alpha.v1"
 SUPPORTED_SCHEMA_VERSIONS = (SCHEMA_VERSION,)
@@ -230,42 +236,6 @@ _POSIX_FILE_PATH_RE = re.compile(
     rf"(?<![A-Za-z0-9_:/.-])/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{{1,8}}\b"
 )
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-
-
-def now() -> str:
-    """Return current UTC ISO-8601 timestamp with millisecond precision."""
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-
-
-def _parse_ts(value) -> datetime | None:
-    if not value or not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
-
-
-def _table_exists(db: sqlite3.Connection, name: str) -> bool:
-    row = db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-        (name,),
-    ).fetchone()
-    return row is not None
-
-
-def _fetch_dicts(db: sqlite3.Connection, sql: str, params=()) -> list[dict]:
-    cur = db.execute(sql, params)
-    cols = [d[0] for d in cur.description] if cur.description else []
-    return [dict(zip(cols, row)) for row in cur.fetchall()]
 
 
 def _parse_json_obj(raw, default):

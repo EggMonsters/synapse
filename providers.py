@@ -2,7 +2,6 @@
 
 import base64
 import ctypes
-import ipaddress
 import json
 import os
 import re
@@ -10,16 +9,7 @@ import uuid
 from urllib.parse import urlsplit
 
 import models
-
-
-def is_loopback_url(url):
-    host = (urlsplit(url or "").hostname or "").strip().lower()
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+from synapse_core.common import is_loopback_url
 
 
 def protect(value, decrypt=False):

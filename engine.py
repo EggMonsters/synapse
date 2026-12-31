@@ -1,6 +1,5 @@
 """Durable local queue, quality gates and empirical profiles."""
 
-import ipaddress
 import json
 import math
 import re
@@ -12,7 +11,6 @@ from collections import Counter, defaultdict, deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import cache_manager
 import context_assembler
@@ -26,6 +24,14 @@ import quality_gates
 import solver
 import telemetry
 from scheduler import Scheduler
+from synapse_core.common import (
+    append_reason as _append_reason,
+    clean_path_list as _clean_path_list,
+    is_loopback_url as is_loopback,
+    parse_json_list as _parse_json_list,
+    today_utc,
+    utc_now as now,
+)
 
 _RECALLED_RE = re.compile(r"^- \[#(\d+)\]", re.MULTILINE)
 _TASK_COLUMNS = (
@@ -56,42 +62,6 @@ _TASK_COLUMNS = (
 )
 
 
-def now():
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-
-
-def today_utc():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
-
-
-def _clean_path_list(raw, name, limit=40):
-    if raw is None or raw == "":
-        return []
-    if isinstance(raw, str):
-        try:
-            parsed = json.loads(raw)
-            if isinstance(parsed, list):
-                raw = parsed
-            else:
-                raw = [s.strip() for s in raw.splitlines() if s.strip()]
-        except ValueError:
-            raw = [s.strip() for s in raw.splitlines() if s.strip()]
-    if not isinstance(raw, list) or len(raw) > limit:
-        raise ValueError(f"{name} 必须是最多 {limit} 项的路径列表")
-    out = []
-    seen = set()
-    for item in raw:
-        if not isinstance(item, str) or len(item) > 300:
-            raise ValueError(f"{name} 包含无效路径")
-        norm = item.strip().replace("\\", "/")
-        if norm.startswith("./"):
-            norm = norm[2:]
-        if norm and norm not in seen:
-            seen.add(norm)
-            out.append(norm)
-    return out
-
-
 def _clean_dep_list(raw, limit=30):
     if raw is None or raw == "":
         return []
@@ -111,28 +81,6 @@ def _clean_dep_list(raw, limit=30):
             seen.add(item)
             out.append(item)
     return out
-
-
-def _parse_json_list(value):
-    if isinstance(value, list):
-        return value
-    if not value or not isinstance(value, str):
-        return []
-    try:
-        parsed = json.loads(value)
-        return parsed if isinstance(parsed, list) else []
-    except ValueError:
-        return []
-
-
-def is_loopback(url):
-    host = (urlsplit(url).hostname or "").strip().lower()
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def field(data, name, limit, default=""):
@@ -170,16 +118,6 @@ def as_task(row, include_context=True):
     if not include_context:
         item["context"] = ""
     return item
-
-
-def _append_reason(existing, addition):
-    cur = (existing or "").strip()
-    add = (addition or "").strip()
-    if not add:
-        return cur
-    if add in cur:
-        return cur
-    return f"{cur} · {add}" if cur else add
 
 
 def _solver_chain_root_id(db, task):

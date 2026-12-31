@@ -7,12 +7,16 @@ import re
 import threading
 from pathlib import Path
 
+from synapse_core.common import (
+    FILE_HEADER_RE as _CTX_FILE_HEADER_RE,
+    HEADER_SUFFIX_RE as _CTX_HEADER_SUFFIX_RE,
+    LINE_RANGE_RE as _RANGE_RE,
+    normalize_rel_path as _normalize_budget_path,
+)
+
 _PARSE_CACHE_LOCK = threading.Lock()
 _PARSE_CACHE = {}  # (path_str, sha256) -> parsed metadata
 _MAX_PARSE_CACHE = 128
-_RANGE_RE = re.compile(r"^(.*):(\d+)-(\d+)$")
-_CTX_FILE_HEADER_RE = re.compile(r"^---\s*文件:\s*(.+?)\s*---$", re.MULTILINE)
-_CTX_HEADER_SUFFIX_RE = re.compile(r"\s+\((?:L\d+-L\d+|AST:[^)]+)\)\s*$")
 _REQ_ITEM_RE = re.compile(r"^\s*(?:\d+[.)、]|[-*•])\s+\S", re.MULTILINE)
 _OUTPUT_KIND_WEIGHTS = {
     "code": 1.20,
@@ -277,19 +281,6 @@ def fit_to_context_window(messages, cap, context_window, min_output=512, margin=
             adjusted[1]["content"] = compact_python_block(user_text, max(300, int(len(user_text) * ratio2 * 0.90)))
 
     return adjusted, new_cap, f"动态压缩上下文适配 {context_window} 窗口"
-
-
-def _normalize_budget_path(raw):
-    if not isinstance(raw, str):
-        return ""
-    text = _CTX_HEADER_SUFFIX_RE.sub("", raw.strip()).strip()
-    m = _RANGE_RE.match(text)
-    if m and int(m.group(2)) >= 1 and int(m.group(3)) >= int(m.group(2)):
-        text = m.group(1).strip()
-    text = text.replace("\\", "/")
-    while text.startswith("./"):
-        text = text[2:]
-    return text.rstrip("/")
 
 
 def _extract_path_list(raw):
