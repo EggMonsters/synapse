@@ -159,35 +159,36 @@ python /path/to/synapse/synapse.py approve 12 -e "Verified against source and re
 
 ```mermaid
 flowchart TD
-    Host["Host Agent / CLI (client.py) / Web Dashboard (web/*)"] --> HTTP["Loopback HTTP Server (synapse.py :8787)"]
-    HTTP --> Eng["Core Controller Engine (engine.py)"]
-    Eng --> Prov["Providers & DPAPI / Env Keys (providers.py)"]
-    Eng --> Plan["L0-L3 Blueprints & Buffer (planner.py)"]
-    Eng --> Sched["CPU-Side Router Scheduler (scheduler.py)"]
-    Eng --> Ctx["AST Context & Window Fitter (context_assembler.py)"]
-    Eng --> Cache["Layered Prompt & 3-Layer Cache (cache_manager.py)"]
-    Eng --> Mem["Local Project Memory (project_memory.py)"]
-    Eng --> Solv["Multi-Strategy Solver & Loop Guard (solver.py)"]
-    Eng --> Gates["L1-L5 Quality Gates & Recovery (quality_gates.py)"]
-    Eng --> Sec["Security Gateway (security_gateway.py)"]
-    Eng --> Tel["Async Telemetry & 8-Domain Analytics (telemetry.py)"]
-    Gates --> Iso["Git Worktree Isolation (workspace_iso.py)"]
-    Eng --> Mod["Chat / Jev Adapters (models.py)"]
-    Eng --> DB[("SQLite WAL (.synapse/tasks.sqlite3)")]
+    Host["Host Agent / CLI (synapse.py -> synapse_core/cli)"] --> HTTP["Loopback HTTP Server (synapse_core/web :8787)"]
+    WebUI["Web Dashboard (web/*)"] --> HTTP
+    HTTP --> Svc["TaskService Facade (synapse_core/core/service.py)"]
+    Svc --> Eng["Engine Coordinator (synapse_core/core/engine.py)"]
+    Eng --> Life["TaskLifecycle (core/lifecycle.py)"]
+    Eng --> Exec["TaskExecutor (execution/executor.py)"]
+    Eng --> Sched["Scheduler & WorkerPool (scheduling/*)"]
+    Eng --> Repo["Database & TaskRepository (storage/*)"]
+    Eng --> Ver["VerificationService & L1-L5 Gates (verification/*)"]
+    Eng --> Tel["Async Telemetry & Alpha/Research (telemetry/*)"]
+    Exec --> Prov["Providers, Usage & DPAPI/Env Keys (providers/*)"]
+    Exec --> Ctx["AST Context, Budget & Memory (context/*)"]
+    Exec --> Cache["Prefix, Decision & Artifact Cache (cache/*)"]
+    Exec --> Solv["Multi-Strategy Solver & Planner (solver/*)"]
+    Ver --> Iso["Git Worktree Isolation (execution/worktree.py)"]
+    Repo --> DB[("SQLite WAL (.synapse/tasks.sqlite3)")]
     Tel --> DB
 ```
 
 ### Core Capabilities
 
-| Pillar | Modules | What It Does |
+| Pillar | Modules (`synapse_core/`) | What It Does |
 | :--- | :--- | :--- |
-| **Strategy Modes & Heterogeneous Pool** | `providers.py`, `engine.py`, `models.py` | Switch between `LOCAL_FIRST` (default), `BALANCED`, and `FAST`, in `single` or `pool` mode. Independent per-worker concurrency, timeouts, daily token budgets, context limits, and 3-failure / 60s circuit breakers. |
-| **L0–L3 Blueprints & DAG Scheduling** | `planner.py`, `engine.py` | Kahn topological validation, cycle detection, read/write file conflict locks, dependency gating, rolling-horizon buffers, and deduplicated replenishment requests. |
-| **3-Layer Caching & Affinity Queue** | `cache_manager.py` | ① Stability-ordered prompt prefixes for KV/Context cache hits; ② Exact + risk-guarded similarity decision cache; ③ 7-day content-addressed artifact cache for verified read-only tasks (`plan`/`review`/`docs`); ④ Cache-affinity queue with anti-starvation (max 3 skips). |
-| **AST Context Assembly** | `context_assembler.py` | `path:start-end` line slicing + `--target-fn` Python AST extraction (imports, interface skeletons, target symbol, SHA-256 cached) with dynamic fitting to each worker's context window. |
-| **Multi-Strategy Solver & Loop Guard** | `solver.py` | 9 execution strategies, 11 deterministic error classifiers, Progress Detector, Loop Guard, verified-only experience replay, and fingerprint-clustered escalations to frontier AI. |
-| **L1–L5 Quality Gates & Worktrees** | `quality_gates.py`, `workspace_iso.py` | Isolated `.synapse/worktrees/task-<id>` branches, write-contract checks, Protected Test Guard (blocks test tampering), `--no-ff` safe merge with automatic abort on conflict, and interrupted-task recovery. |
-| **Security, Telemetry & Offline Research** | `security_gateway.py`, `telemetry.py`, `alpha_research.py`, `perf_monitor.py`, `code_health.py` | SSRF/secret/prompt-injection guardrails, non-blocking 8-domain telemetry (strictly separating `measured` / `proxy` / `null`), SQLite hot backups, and 100% offline sanitized ZIP experiment packages with isolated `Research Mode`. |
+| **Strategy Modes & Heterogeneous Pool** | `providers/`, `scheduling/worker_pool.py`, `core/engine.py` | Switch between `LOCAL_FIRST` (default), `BALANCED`, and `FAST`, in `single` or `pool` mode. Independent per-worker concurrency, timeouts, daily token budgets, context limits, and 3-failure / 60s circuit breakers. |
+| **L0–L3 Blueprints & DAG Scheduling** | `solver/planner.py`, `storage/task_repository.py`, `core/engine.py` | Kahn topological validation, cycle detection, read/write file conflict locks, dependency gating, rolling-horizon buffers, and deduplicated replenishment requests. |
+| **3-Layer Caching & Affinity Queue** | `cache/`, `context/prompt_builder.py` | ① Stability-ordered prompt prefixes for KV/Context cache hits; ② Exact + risk-guarded similarity decision cache; ③ 7-day content-addressed artifact cache with disk-fingerprint invalidation for verified read-only tasks (`plan`/`review`/`docs`); ④ Cache-affinity queue with anti-starvation (max 3 skips). |
+| **AST Context Assembly** | `context/assembler.py`, `context/budget.py` | `path:start-end` line slicing + `--target-fn` Python AST extraction (imports, interface skeletons, target symbol, SHA-256 cached) with dynamic fitting to each worker's context window. |
+| **Multi-Strategy Solver & Loop Guard** | `solver/` | 9 execution strategies, 11 deterministic error classifiers, Progress Detector, Loop Guard, verified-only experience replay, and fingerprint-clustered escalations to frontier AI. |
+| **L1–L5 Quality Gates & Worktrees** | `verification/gates.py`, `verification/service.py`, `execution/worktree.py` | Isolated `.synapse/worktrees/task-<id>` branches, write-contract checks, Protected Test Guard (blocks test tampering), `--no-ff` safe merge with automatic abort on conflict, and interrupted-task recovery. |
+| **Telemetry, Research & Standalone Utilities** | `telemetry/`, `verification/{security,code_health}.py`, `storage/backup.py` | Non-blocking 8-domain telemetry (strictly separating `measured` / `proxy` / `null`), HTTP/task APM, 100% offline sanitized ZIP packages with isolated `Research Mode`, plus standalone security, code-health, and SQLite hot-backup libraries. |
 
 ---
 
@@ -235,14 +236,17 @@ python synapse.py research analyze
 
 # Reproducible benchmarks & ablation studies
 # Check worker IDs via: python synapse.py status --brief --limit 3 (or GET /api/providers)
-python compare.py --cache
-python compare.py --ablation --quick
-python pilot_level1.py --worker <LOCAL_ID>
-python experiment_exp003_ablation.py --worker <LOCAL_ID> --judge <JUDGE_ID>
+python -m experiments.benchmarks.compare --cache
+python -m experiments.benchmarks.compare --ablation --quick
+python -m experiments.benchmarks.pilot_level1 --worker <LOCAL_ID>
+python -m experiments.exp003.ablation --worker <LOCAL_ID> --judge <JUDGE_ID>
 # EXP-004 offline checks for task packages and cache invalidation. No model calls.
-python exp004_runner.py --gate0
+python -m experiments.exp004.runner --gate0
+# EXP-005 offline preflight & dry-run (zero model calls)
+python -m experiments.exp005.preflight --root .synapse/exp005
+python -m experiments.exp005.runner --layer cloud --pairs 4
 # Cloud control experiments call real external endpoints; copy benchmarks/pricing.example.json first
-python experiment_exp003_deepseek.py --provider <CONTROL_ID> --pricing my-pricing.json
+python -m experiments.exp003.deepseek --provider <CONTROL_ID> --pricing my-pricing.json
 ```
 
 </details>
@@ -252,35 +256,34 @@ python experiment_exp003_deepseek.py --provider <CONTROL_ID> --pricing my-pricin
 
 ```text
 synapse/
-├── synapse.py                    # Loopback HTTP server, single-instance lock & CLI entry
-├── client.py                     # Pure stdlib JSON CLI client with output redaction
-├── engine.py                     # Task queue, DAG gating, pool dispatcher & orchestration
-├── providers.py                  # Endpoint configs, DPAPI / env keys, limits & strategy modes
-├── scheduler.py                  # CPU-side async/sync/rules decision router & circuit breaker
-├── models.py                     # OpenAI Chat Completions & Jev adapters + Laplace routing
-├── context_assembler.py          # Line slicing, Python AST extractor & context window fitter
-├── cache_manager.py              # Layered prompt ordering, 3-layer cache & affinity scheduler
-├── project_memory.py             # Verified project memory recall (opt-in loopback only)
-├── planner.py                    # L0-L3 blueprint validation, atomic import & buffer replenish
-├── solver.py                     # 9-strategy solver, 11 error classes, Loop Guard & escalations
-├── quality_gates.py              # L1-L5 quality gates, Protected Test Guard & recovery
-├── workspace_iso.py              # Git worktree isolation, write-contract & safe merge
-├── security_gateway.py           # SSRF, secret-leak & prompt-injection defenses
-├── telemetry.py                  # Async batch telemetry & 8-domain analytics
-├── perf_monitor.py               # HTTP & task-stage APM monitor
-├── code_health.py                # Static code-health analyzer
-├── backup_manager.py             # SQLite hot backup & restore
-├── alpha_research.py             # Offline sanitized ZIP packages & Research Mode
-├── lab.py / compare.py           # Built-in capability lab & isolated benchmark harness
-├── experiment_config.py          # Explicit endpoint selection for experiments
-├── pilot_level1.py               # Level-1 autonomous engineering pilot
-├── experiment_exp003_*.py        # EXP-003 factorial ablation & same-model cost benchmarks
-├── exp004_runner.py              # EXP-004 validation, cloud and local benchmarks
+├── synapse.py                    # Thin CLI + loopback server launcher
+├── pyproject.toml                # Package metadata (zero third-party runtime deps)
+├── synapse_core/                 # Production core framework (0 reverse deps on experiments/)
+│   ├── common/                   # Shared stdlib utilities (time, json, net, paths, text, sqlite)
+│   ├── core/                     # Engine coordinator, TaskLifecycle & TaskService business facade
+│   ├── storage/                  # SQLite WAL Database + migrations, TaskRepository, hot backup
+│   ├── providers/                # HTTP transport, UsageInfo parser, discovery, Chat/Jev adapter, DPAPI/env config
+│   ├── context/                  # AST context slicer, dynamic window budget fitter, project memory, prompt builder
+│   ├── cache/                    # Prefix hash, disk fingerprint, decision cache, artifact cache, affinity queue
+│   ├── scheduling/               # Rules, Jev judge, CircuitBreaker, async Scheduler, WorkerPool
+│   ├── solver/                   # 9 strategies, 11 error classes, Loop Guard, experience store, escalations, L0-L3 planner
+│   ├── execution/                # Staged TaskExecutor pipeline & Git Worktree isolation
+│   ├── verification/             # VerificationService, L1-L5 quality gates, capability lab, security & code_health libs
+│   ├── telemetry/                # Async TelemetryCollector, 8-domain analytics, APM monitor, Alpha/Research store
+│   ├── cli/                      # Pure stdlib JSON CLI client with output redaction
+│   └── web/                      # Single-instance lock, HTTP routes & LocalServer
+├── experiments/                  # Isolated empirical harnesses (EXP-001..005 & benchmarks)
+│   ├── common/                   # Shared config, pricing, CostTracker, checkpoints, Docker sandbox, GPU telemetry, stats
+│   ├── benchmarks/               # Multi-mode compare harness & Level-1 pilot
+│   ├── exp001_002/               # EXP-001 & EXP-002 controlled runners
+│   ├── exp003/                   # EXP-003 2x2x2 ablation & DeepSeek cost comparison
+│   ├── exp004/                   # EXP-004 Gate-0 verifier, R/K/J pilots, C/DS delivery harness & CLI
+│   └── exp005/                   # EXP-005 frozen paired policy, preflight, context/patcher, Docker evaluator & runner
 ├── web/                          # Zero-build browser dashboard (HTML/CSS/Vanilla JS)
-├── benchmarks/                   # 12-task standard benchmark suite & pricing template
-├── docs/                         # Architecture reference, metrics spec & experiment reports
+├── benchmarks/                   # Standard benchmark suite, EXP-004/005 packages & pricing template
+├── docs/                         # Architecture guide, refactor reports, metrics spec & EXP-001..005 reports
 ├── skills/synapse/SKILL.md       # Host coding-agent skill specification
-└── tests/                        # Unit, portability & V2 integration test suite
+└── tests/                        # Structured unittest suite (unit / integration / regression / experiments)
 ```
 
 </details>
@@ -289,7 +292,7 @@ synapse/
 
 ## Documentation & Reports
 
-- **Architecture & Specs**: [V2.1 Architecture Reference (ZH)](docs/V2_ARCHITECTURE.md) · [Telemetry & Metrics Spec (ZH)](docs/METRICS_SPEC.md) · [Research Audit (ZH)](docs/RESEARCH_AUDIT.md)
+- **Architecture & Refactoring**: [Architecture Guide](docs/ARCHITECTURE.md) · [Refactor Report](docs/REFACTOR_REPORT.md) · [Refactor Audit](docs/REFACTOR_AUDIT.md) · [V2.1 Historical Archive (ZH)](docs/V2_ARCHITECTURE.md) · [Telemetry & Metrics Spec (ZH)](docs/METRICS_SPEC.md) · [Research Audit (ZH)](docs/RESEARCH_AUDIT.md)
 - **EXP-004** · [Protocol](docs/EXP_004_PROTOCOL.md) · [DeepSeek Flash cloud report](docs/EXP_004_REPORT.md) · [Neutrino-2 local report (EXP-004-L)](docs/EXP_004_L_REPORT.md)
 - **Earlier reports**: [EXP-001/002 Report](docs/EXP_001_002_REPORT.md) · [EXP-003 2×2×2 Ablation](docs/EXP_003_ABLATION_REPORT.md) · [EXP-003 Anomalies & Fixes](docs/EXP_003_ANOMALIES_AND_IMPROVEMENTS.md) · [EXP-003 Same-Model Cost Study](docs/EXP_003_DEEPSEEK_REPORT.md)
 - **Benchmarks & Integration**: [Standard Benchmark Suite](benchmarks/README.md) · [Pricing Template](benchmarks/pricing.example.json) · [Alpha Testing & Offline Research Guide](docs/ALPHA_TESTING_GUIDE.md) · [Agent Skill Spec](skills/synapse/SKILL.md)

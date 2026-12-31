@@ -1,6 +1,10 @@
-# Synapse V2.1 架构参考手册
+# Synapse V2.1 架构参考手册（历史归档）
 
-> 本文档依据当前仓库代码（`engine.py`、`solver.py`、`planner.py`、`quality_gates.py`、`telemetry.py`、`context_assembler.py`、`cache_manager.py`、`workspace_iso.py`、`providers.py`、`scheduler.py`、`models.py`、`synapse.py`、`client.py`）编写，记录 Synapse V2.1 的核心目标、模块边界、数据库 Schema、任务契约与 DAG 生命周期、Solver 求解引擎、五级质量门禁与恢复机制、安全边界及回滚指南。
+> [!NOTE]
+> 本文档为重构前的 Synapse V2.1 历史设计归档，保留以维持历史实验与原始模块名的可追溯性。
+> 最新模块化架构、依赖矩阵与目录导航请查阅 **[ARCHITECTURE.md](ARCHITECTURE.md)**；重构前后对照数据见 **[REFACTOR_REPORT.md](REFACTOR_REPORT.md)**。
+
+> 本文档依据原扁平仓库代码（`engine.py`、`solver.py`、`planner.py`、`quality_gates.py`、`telemetry.py`、`context_assembler.py`、`cache_manager.py`、`workspace_iso.py`、`providers.py`、`scheduler.py`、`models.py`、`synapse.py`、`client.py`）编写，记录 Synapse V2.1 的核心目标、模块边界、数据库 Schema、任务契约与 DAG 生命周期、Solver 求解引擎、五级质量门禁与恢复机制、安全边界及回滚指南。
 
 ---
 

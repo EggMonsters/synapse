@@ -158,35 +158,36 @@ python /path/to/synapse/synapse.py approve 12 -e "已核对源码与复现结果
 
 ```mermaid
 flowchart TD
-    Host["宿主代理 / CLI (client.py) / Web 面板 (web/*)"] --> HTTP["本机同源 HTTP 服务 (synapse.py :8787)"]
-    HTTP --> Eng["核心控制器 Engine (engine.py)"]
-    Eng --> Prov["配置与 DPAPI / 环境变量密钥 (providers.py)"]
-    Eng --> Plan["L0-L3 蓝图与缓冲 (planner.py)"]
-    Eng --> Sched["CPU 侧决策器 Scheduler (scheduler.py)"]
-    Eng --> Ctx["AST 上下文与窗口适配 (context_assembler.py)"]
-    Eng --> Cache["分层 Prompt 与三层缓存 (cache_manager.py)"]
-    Eng --> Mem["同项目本机记忆 (project_memory.py)"]
-    Eng --> Solv["多策略 Solver / Loop Guard (solver.py)"]
-    Eng --> Gates["L1-L5 门禁与恢复 (quality_gates.py)"]
-    Eng --> Sec["安全网关 (security_gateway.py)"]
-    Eng --> Tel["异步遥测与 8 维分析 (telemetry.py)"]
-    Gates --> Iso["Git Worktree 隔离 (workspace_iso.py)"]
-    Eng --> Mod["Chat / Jev 适配 (models.py)"]
-    Eng --> DB[("SQLite WAL (.synapse/tasks.sqlite3)")]
+    Host["宿主代理 / CLI (synapse.py -> synapse_core/cli)"] --> HTTP["本机同源 HTTP 服务 (synapse_core/web :8787)"]
+    WebUI["零构建浏览器面板 (web/*)"] --> HTTP
+    HTTP --> Svc["统一业务门面 TaskService (synapse_core/core/service.py)"]
+    Svc --> Eng["核心协调器 Engine (synapse_core/core/engine.py)"]
+    Eng --> Life["状态流转 TaskLifecycle (core/lifecycle.py)"]
+    Eng --> Exec["执行管线 TaskExecutor (execution/executor.py)"]
+    Eng --> Sched["调度与 Worker 池 (scheduling/*)"]
+    Eng --> Repo["SQLite 与任务仓储 (storage/*)"]
+    Eng --> Ver["验收与 L1-L5 门禁 (verification/*)"]
+    Eng --> Tel["异步遥测与离线研究 (telemetry/*)"]
+    Exec --> Prov["模型适配、用量与 DPAPI/环境变量密钥 (providers/*)"]
+    Exec --> Ctx["AST 上下文、窗口适配与本机记忆 (context/*)"]
+    Exec --> Cache["分层前缀、决策与结果缓存 (cache/*)"]
+    Exec --> Solv["多策略 Solver 与 L0-L3 蓝图 (solver/*)"]
+    Ver --> Iso["Git Worktree 隔离 (execution/worktree.py)"]
+    Repo --> DB[("SQLite WAL (.synapse/tasks.sqlite3)")]
     Tel --> DB
 ```
 
 ### 核心能力一览
 
-| 核心模块 | 对应源码 | 解决什么问题 |
+| 核心模块 | 对应源码（`synapse_core/`） | 解决什么问题 |
 | :--- | :--- | :--- |
-| **策略模式与异构 Worker 池** | `providers.py`, `engine.py`, `models.py` | 支持 `LOCAL_FIRST`（默认）/ `BALANCED` / `FAST` 三策略与 `single` / `pool` 并发池；每 Worker 独立并发数、超时、日 Token 预算、上下文上限与 3 错 60 秒熔断。 |
-| **L0–L3 工程蓝图与 DAG 调度** | `planner.py`, `engine.py` | Kahn 拓扑校验与环检测、读写/写写文件冲突锁、前置依赖门控、滚动视野缓冲区与去重补料。 |
-| **三层缓存与亲和队列** | `cache_manager.py` | ① 分层稳定 Prompt 前缀最大化 KV/Context Cache；② 精确 + 风险受控相似两级决策缓存；③ 已验收只读任务（`plan`/`review`/`docs`）7 天内容寻址结果缓存；④ 缓存亲和调度 + 防饥饿保护（最多跳过 3 次）。 |
-| **AST 精准上下文与窗口适配** | `context_assembler.py` | 支持 `path:start-end` 行切片与 `--target-fn` Python AST 提取（保留导入、骨架与目标符号，SHA-256 缓存），调用前按 Worker 上下文窗口自动裁剪。 |
-| **多策略 Solver 与循环保护** | `solver.py` | 9 种求解策略、11 类确定性错误分类、Progress Detector、Loop Guard、已验收经验沉淀，以及按指纹聚类的求助工单。 |
-| **L1–L5 质量门禁与 Worktree 隔离** | `quality_gates.py`, `workspace_iso.py` | 独立 `.synapse/worktrees/task-<id>` 分支、写文件契约校验、受保护测试防篡改守卫（Protected Test Guard）、`--no-ff` 安全合并与中断任务恢复。 |
-| **安全网关、遥测与离线研究模式** | `security_gateway.py`, `telemetry.py`, `alpha_research.py`, `perf_monitor.py`, `code_health.py` | SSRF / 密钥泄露 / Prompt 注入防线、三态分离的 8 维非阻塞遥测、SQLite 热备份，以及 100% 离线脱敏 ZIP 实验包与隔离 `Research Mode`。 |
+| **策略模式与异构 Worker 池** | `providers/`, `scheduling/worker_pool.py`, `core/engine.py` | 支持 `LOCAL_FIRST`（默认）/ `BALANCED` / `FAST` 三策略与 `single` / `pool` 并发池；每 Worker 独立并发数、超时、日 Token 预算、上下文上限与 3 错 60 秒熔断。 |
+| **L0–L3 工程蓝图与 DAG 调度** | `solver/planner.py`, `storage/task_repository.py`, `core/engine.py` | Kahn 拓扑校验与环检测、读写/写写文件冲突锁、前置依赖门控、滚动视野缓冲区与去重补料。 |
+| **三层缓存与亲和队列** | `cache/`, `context/prompt_builder.py` | ① 分层稳定 Prompt 前缀最大化 KV/Context Cache；② 精确 + 风险受控相似两级决策缓存；③ 已验收只读任务（`plan`/`review`/`docs`）7 天内容寻址结果缓存（含磁盘源码指纹失效校验）；④ 缓存亲和调度 + 防饥饿保护（最多跳过 3 次）。 |
+| **AST 精准上下文与窗口适配** | `context/assembler.py`, `context/budget.py` | 支持 `path:start-end` 行切片与 `--target-fn` Python AST 提取（保留导入、骨架与目标符号，SHA-256 缓存），调用前按 Worker 上下文窗口自动裁剪。 |
+| **多策略 Solver 与循环保护** | `solver/` | 9 种求解策略、11 类确定性错误分类、Progress Detector、Loop Guard、已验收经验沉淀，以及按指纹聚类的求助工单。 |
+| **L1–L5 质量门禁与 Worktree 隔离** | `verification/gates.py`, `verification/service.py`, `execution/worktree.py` | 独立 `.synapse/worktrees/task-<id>` 分支、写文件契约校验、受保护测试防篡改守卫（Protected Test Guard）、`--no-ff` 安全合并与中断任务恢复。 |
+| **遥测、离线研究与独立基础库** | `telemetry/`, `verification/{security,code_health}.py`, `storage/backup.py` | 三态分离的 8 维非阻塞遥测、HTTP/任务 APM、100% 离线脱敏 ZIP 实验包与隔离 `Research Mode`，以及可复用的安全检查、代码健康扫描与 SQLite 热备份基础库。 |
 
 ---
 
@@ -233,14 +234,17 @@ python synapse.py research analyze
 
 # 隔离基准对照与全因子消融实验
 # 通过 python synapse.py status --brief --limit 3 或本机 /api/providers 查看端点 ID
-python compare.py --cache
-python compare.py --ablation --quick
-python pilot_level1.py --worker <LOCAL_ID>
-python experiment_exp003_ablation.py --worker <LOCAL_ID> --judge <JUDGE_ID>
+python -m experiments.benchmarks.compare --cache
+python -m experiments.benchmarks.compare --ablation --quick
+python -m experiments.benchmarks.pilot_level1 --worker <LOCAL_ID>
+python -m experiments.exp003.ablation --worker <LOCAL_ID> --judge <JUDGE_ID>
 # EXP-004 离线检查题库和缓存失效逻辑，不调用模型
-python exp004_runner.py --gate0
+python -m experiments.exp004.runner --gate0
+# EXP-005 离线预检与 dry-run（不调用模型）
+python -m experiments.exp005.preflight --root .synapse/exp005
+python -m experiments.exp005.runner --layer cloud --pairs 4
 # 云端对照实验会产生实际 API 调用；请先复制 benchmarks/pricing.example.json 填写实际单价
-python experiment_exp003_deepseek.py --provider <CONTROL_ID> --pricing my-pricing.json
+python -m experiments.exp003.deepseek --provider <CONTROL_ID> --pricing my-pricing.json
 ```
 
 </details>
@@ -250,35 +254,34 @@ python experiment_exp003_deepseek.py --provider <CONTROL_ID> --pricing my-pricin
 
 ```text
 synapse/
-├── synapse.py                    # 本机 HTTP 服务、单实例锁与 CLI 主入口
-├── client.py                     # 纯 stdlib JSON CLI 客户端与脱敏校验
-├── engine.py                     # 持久化任务队列、DAG 门控、Pool 派发与模块编排
-├── providers.py                  # 模型端点配置、DPAPI/环境变量密钥、限额与策略模式
-├── scheduler.py                  # CPU 侧异步/同步/规则决策分类与熔断器
-├── models.py                     # OpenAI Chat Completions & Jev 适配器与平滑路由
-├── context_assembler.py          # 行范围切片、Python AST 提取与动态窗口适配
-├── cache_manager.py              # 分层 Prompt 排序、三层缓存与亲和调度
-├── project_memory.py             # 同项目已验收历史记忆召回（仅本机回环按需开启）
-├── planner.py                    # L0-L3 蓝图校验、原子导入与滚动缓冲补料
-├── solver.py                     # 9 策略求解器、11 类错误分类、Loop Guard 与求助聚类
-├── quality_gates.py              # L1-L5 质量门禁、受保护测试守卫与中断恢复
-├── workspace_iso.py              # Git Worktree 隔离、写契约校验与安全合并
-├── security_gateway.py           # 安全边界、SSRF/密钥/注入检测
-├── telemetry.py                  # 异步批量遥测采集与 8 维聚合分析
-├── perf_monitor.py               # HTTP 与任务阶段 APM 性能监控
-├── code_health.py                # 静态代码健康扫描
-├── backup_manager.py             # SQLite 热备份与恢复管理
-├── alpha_research.py             # 隐私优先脱敏 ZIP 实验包与离线 Research Mode
-├── lab.py / compare.py           # 内置能力评估题库与多模式隔离基准对比
-├── experiment_config.py          # 实验端点选择与临时运行配置
-├── pilot_level1.py               # Level 1 自主开发试点脚本
-├── experiment_exp003_*.py        # EXP-003 消融与同模型对照实验脚本
-├── exp004_runner.py              # EXP-004 题库校验、云端与本机对照实验
+├── synapse.py                    # 轻量化 CLI 与本机 HTTP 启动入口
+├── pyproject.toml                # 项目元数据与包声明（零第三方运行时依赖）
+├── synapse_core/                 # 生产核心框架（对 experiments/ 零反向依赖）
+│   ├── common/                   # 共享纯标准库工具（时间、JSON、回环校验、路径、文本、SQLite）
+│   ├── core/                     # Engine 协调器、TaskLifecycle 状态流转与 TaskService 统一门面
+│   ├── storage/                  # SQLite WAL 建表与迁移、TaskRepository 仓储、热备份
+│   ├── providers/                # HTTP 传输、UsageInfo 解析、模型发现、Chat/Jev 适配与 DPAPI/环境变量配置
+│   ├── context/                  # AST 上下文切片、动态窗口预算适配、本机记忆、分层 Prompt 构建
+│   ├── cache/                    # 前缀哈希、磁盘指纹、决策缓存、只读结果缓存、缓存亲和调度
+│   ├── scheduling/               # 规则路由、Jev 分类器、熔断器、异步 Scheduler、WorkerPool 打分
+│   ├── solver/                   # 9 策略、11 错误分类、Loop Guard、经验库、求助聚类与 L0-L3 蓝图规划
+│   ├── execution/                # 分阶段 TaskExecutor 与 Git Worktree 隔离管理
+│   ├── verification/             # VerificationService、L1-L5 门禁与恢复、内置评估 Lab、安全与代码健康库
+│   ├── telemetry/                # 异步 TelemetryCollector、8 维分析、APM 监控、Alpha/Research 离线存储
+│   ├── cli/                      # 纯 stdlib JSON CLI 客户端与输出脱敏
+│   └── web/                      # 单实例锁、HTTP 路由分发与 LocalServer
+├── experiments/                  # 独立隔离的实证实验与基准执行器（EXP-001..005）
+│   ├── common/                   # 实验共享基建（端点、计价、CostTracker、检查点续跑、沙箱、GPU 遥测、统计）
+│   ├── benchmarks/               # 多模式对照基准与 Level-1 试点
+│   ├── exp001_002/               # EXP-001 与 EXP-002 对照实验执行器
+│   ├── exp003/                   # EXP-003 2x2x2 消融与同模型 DeepSeek 成本对照
+│   ├── exp004/                   # EXP-004 Gate-0 验证器、R/K/J 试点、C/DS 交付脚手架与 CLI
+│   └── exp005/                   # EXP-005 冻结配对策略、预检、AST 上下文/补丁器、Docker 评测与执行器
 ├── web/                          # 零构建浏览器控制台（HTML/CSS/Vanilla JS）
-├── benchmarks/                   # 标准化 12 任务基准集与计价模板
-├── docs/                         # 架构手册、指标规范、消融报告与测试指南
+├── benchmarks/                   # 标准化基准集、EXP-004/005 冻结题库包与计价模板
+├── docs/                         # 架构指南、重构审计与报告、指标规范及 EXP-001..005 报告
 ├── skills/synapse/SKILL.md       # 宿主编程代理（Codex / AGY）协同技能说明
-└── tests/                        # 全模块单元、可移植性与 V2 集成测试套件
+└── tests/                        # 分层测试套件（unit / integration / regression / experiments）
 ```
 
 </details>
@@ -287,7 +290,7 @@ synapse/
 
 ## 文档与实验报告索引
 
-- **架构与规范**：[V2.1 架构参考手册](docs/V2_ARCHITECTURE.md) · [遥测数据与指标规范](docs/METRICS_SPEC.md) · [研究审计](docs/RESEARCH_AUDIT.md)
+- **架构与重构**：[最新架构指南](docs/ARCHITECTURE.md) · [全项目重构报告](docs/REFACTOR_REPORT.md) · [架构与技术债审计](docs/REFACTOR_AUDIT.md) · [V2.1 历史归档手册](docs/V2_ARCHITECTURE.md) · [遥测数据与指标规范](docs/METRICS_SPEC.md) · [研究审计](docs/RESEARCH_AUDIT.md)
 - **EXP-004**　[实验协议](docs/EXP_004_PROTOCOL.md) · [DeepSeek Flash 云端报告](docs/EXP_004_REPORT.md) · [Neutrino-2 本机报告（EXP-004-L）](docs/EXP_004_L_REPORT.md)
 - **早期实验报告**：[EXP-001/002 报告](docs/EXP_001_002_REPORT.md) · [EXP-003 2×2×2 全因子消融](docs/EXP_003_ABLATION_REPORT.md) · [EXP-003 异常与改进清单](docs/EXP_003_ANOMALIES_AND_IMPROVEMENTS.md) · [EXP-003 同模型成本对照](docs/EXP_003_DEEPSEEK_REPORT.md)
 - **基准与集成**：[标准化基准任务集](benchmarks/README.md) · [计价模板](benchmarks/pricing.example.json) · [Alpha 测试与离线研究指南](docs/ALPHA_TESTING_GUIDE.md) · [宿主代理 Skill 规范](skills/synapse/SKILL.md)
