@@ -271,10 +271,15 @@ def generate(task, context, provider, *, output_cap=None):
     tokens = int(usage.get("total_tokens") or 0)
     prompt_tokens = usage.get("prompt_tokens")
     cached_tokens = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+    if cached_tokens is None and "prompt_cache_hit_tokens" in usage:
+        cached_tokens = usage.get("prompt_cache_hit_tokens")
+    reasoning_tokens = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
     if type(prompt_tokens) is not int or prompt_tokens <= 0:
         prompt_tokens = None
     if type(cached_tokens) is not int or not prompt_tokens or not 0 <= cached_tokens <= prompt_tokens:
         cached_tokens = None
+    if type(reasoning_tokens) is not int or reasoning_tokens < 0:
+        reasoning_tokens = None
     elapsed = round((time.monotonic() - start) * 1000)
     finish_reason = choice.get("finish_reason") or ""
     error = ""
@@ -285,4 +290,5 @@ def generate(task, context, provider, *, output_cap=None):
     return dict(output=output, tokens=tokens, ms=elapsed, error=error,
                 prompt_tokens=prompt_tokens, cached_tokens=cached_tokens,
                 budget_note=budget_note, finish_reason=finish_reason,
-                completion_tokens=usage.get("completion_tokens"))
+                completion_tokens=usage.get("completion_tokens"),
+                reasoning_tokens=reasoning_tokens)
