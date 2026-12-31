@@ -104,7 +104,7 @@
 ```bash
 git clone https://github.com/EggMonsters/synapse.git
 cd synapse
-python -m unittest discover
+python -m unittest discover -s tests -t .
 ```
 
 ### 2. 启动本机控制台
@@ -129,9 +129,10 @@ python -X utf8 synapse.py serve --open
 # 查看模型、队列与调度状态
 python /path/to/synapse/synapse.py status --brief --limit 3
 
-# 提交审查任务（带源码上下文）
+# 在 Synapse 仓库根目录审查领取、取消和重试任务的实现
 python /path/to/synapse/synapse.py submit "审查排队、取消和重试之间的竞态" \
-  --kind review --file engine.py --wait 300
+  --kind review --file synapse_core/core/lifecycle.py --file synapse_core/execution/executor.py \
+  --target-fn claim --target-fn action --target-fn _action_cancel --target-fn _action_retry --wait 300
 
 # 提交定点修复（AST 精准提取目标函数 + 逐字检查项）
 python /path/to/synapse/synapse.py submit "修复空输入，返回空列表" \
@@ -161,7 +162,8 @@ flowchart TD
     Host["宿主代理 / CLI (synapse.py -> synapse_core/cli)"] --> HTTP["本机同源 HTTP 服务 (synapse_core/web :8787)"]
     WebUI["零构建浏览器面板 (web/*)"] --> HTTP
     HTTP --> Svc["统一业务门面 TaskService (synapse_core/core/service.py)"]
-    Svc --> Eng["核心协调器 Engine (synapse_core/core/engine.py)"]
+    HTTP --> Eng["核心协调器 Engine (synapse_core/core/engine.py)"]
+    Svc --> Eng
     Eng --> Life["状态流转 TaskLifecycle (core/lifecycle.py)"]
     Eng --> Exec["执行管线 TaskExecutor (execution/executor.py)"]
     Eng --> Sched["调度与 Worker 池 (scheduling/*)"]

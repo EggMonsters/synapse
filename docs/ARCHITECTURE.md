@@ -9,7 +9,7 @@
 
 1. **Zero Third-Party Runtime Dependencies**: Pure Python 3.10+ (3.12 recommended) standard library + SQLite (WAL mode) + Git. Clones run directly with zero `pip install`.
 2. **No Import Collision with `synapse.py`**: The core package lives in `synapse_core/` at repository root rather than `src/synapse/`. This preserves direct execution (`python synapse.py ...`, `python -m unittest discover -s tests -t .`, `start-synapse.cmd`) without requiring `PYTHONPATH=src` or editable installs, while preventing Python's root `synapse.py` entry script from shadowing the core package.
-3. **Strict Core / Experiment Isolation**: `synapse_core/` has **0** imports from `experiments/`. Experiment harnesses (`experiments/`) depend strictly downward on `experiments.common` and `synapse_core.*`.
+3. **Experiment isolation**. The core has no imports from `experiments/`. Some early runners share benchmark helpers. EXP-004 and EXP-005 use `experiments.common` and neither imports the other.
 4. **Local-First & Privacy-First**: Loopback HTTP (`127.0.0.1:8787`), explicit endpoint configuration, Windows DPAPI or URL-bound `SYNAPSE_KEY_*` environment secrets, `local_only_projects` guardrails, and offline-only sanitized Alpha/Research ZIP bundles.
 5. **Honest Metrics**: Unmeasured values remain `None` (`null`), never coerced to `0`.
 
@@ -22,7 +22,8 @@ flowchart TD
     Host["Host Agent / CLI (synapse.py -> synapse_core/cli)"] --> HTTP["Loopback HTTP Server (synapse_core/web)"]
     WebUI["Zero-Build Web Console (web/*)"] --> HTTP
     HTTP --> Svc["TaskService Business Facade (synapse_core/core/service.py)"]
-    Svc --> Eng["Engine Coordinator (synapse_core/core/engine.py)"]
+    HTTP --> Eng["Engine Coordinator (synapse_core/core/engine.py)"]
+    Svc --> Eng
 
     Eng --> Life["TaskLifecycle (core/lifecycle.py)"]
     Eng --> Exec["TaskExecutor (execution/executor.py)"]
@@ -46,7 +47,7 @@ flowchart TD
     Exp --> Eng
 ```
 
-> **Note on Standalone Core Libraries**: `synapse_core/verification/security.py`, `synapse_core/storage/backup.py`, and `synapse_core/verification/code_health.py` are tested, reusable stdlib libraries within `synapse_core`, currently invoked by CLI/tests/tools rather than directly wired into `Engine.execute()` hot paths. They are intentionally preserved without misleading diagram arrows.
+> The HTTP router calls `Engine` for task submission, state and actions. `TaskService` handles task lookup, provider configuration, Alpha and research requests. The standalone libraries `verification/security.py`, `storage/backup.py` and `verification/code_health.py` are available to tests and tools. `Engine.execute()` does not invoke them.
 
 ---
 
@@ -84,7 +85,7 @@ synapse/
 │   ├── unit/                          # Fast isolated module tests
 │   ├── integration/                   # Multi-component, HTTP API, worker pool & V2 workflow tests
 │   ├── regression/                    # Portability, legacy DB migration & refactor characterization tests
-│   └── experiments/                   # EXP-003/004/005 harness, recovery, policy & preflight tests
+│   └── experiments/                   # Benchmark, EXP-003/004/005, recovery, policy & preflight tests
 ├── docs/                              # Architecture docs, metrics spec, audit/refactor reports & EXP-001..005 reports
 └── skills/synapse/SKILL.md            # Host coding-agent (Codex / Antigravity / Claude Code) workflow skill
 ```
@@ -93,7 +94,7 @@ synapse/
 
 ## 4. Core Module Dependency Matrix (Verified Zero Cycles)
 
-Every Python module inside `synapse_core/` and `experiments/` forms a **strictly acyclic import graph** (`circular_import_count = 0` under both AST analyzers).
+The AST scan counts edges between individual modules. It reports `circular_import_count = 0`. Two packages can reference different modules in each other without forming a module cycle. For example, `cache.decision_cache` imports `scheduling.rules`, while `scheduling.scheduler` imports `cache.decision_cache`.
 
 | Layer | Subpackage | Direct Internal Dependencies (`synapse_core.*`) | Key Responsibilities |
 | :--- | :--- | :--- | :--- |
@@ -112,15 +113,12 @@ Every Python module inside `synapse_core/` and `experiments/` forms a **strictly
 
 ### Import Convention (Enforcing Zero Cycles)
 
-Inside any subpackage (`synapse_core/*` or `experiments/*`), import sibling modules using explicit submodule paths rather than `from <pkg> import <submod>`:
+Use explicit module paths for sibling imports so the static dependency graph records the intended edge. Python still runs the parent package's `__init__.py` on first import. Keep its exports safe to initialize in any order.
 
 ```python
-# Good: direct module edge, zero false cycles through __init__.py
+# Use the module that owns the symbol.
 import synapse_core.providers.http as http_mod
 from synapse_core.providers.usage import extract_usage
-
-# Avoid inside synapse_core/providers/*:
-# from synapse_core.providers import http  # routes via __init__.py
 ```
 
 ---
@@ -132,24 +130,30 @@ from synapse_core.providers.usage import extract_usage
 ```mermaid
 stateDiagram-v2
     [*] --> queued : submit() / import_plan()
-    queued --> running : claim() [deps ready + no write_files conflict + fencing_token++]
+    queued --> running : claim with ready dependencies, no file conflict and a free worker
+    queued --> paused : pause or invalidation
+    queued --> cancelled : cancel
     running --> review : model output ready OR artifact cache hit
+    running --> passed : lab grading succeeds
     running --> paused : proactive budget auto-split OR truncation auto-split
     running --> failed : preflight fail / model error / runtime exception
     running --> cancelled : action(cancel) during execution
     review --> passed : action(approve) / verify() pass -> store artifact & experience
     review --> failed : action(reject) / verify() fail -> invalidate artifact
-    failed --> queued : action(retry) OR action(solve) -> retry child task
+    review --> paused : solve chooses decomposition
+    review --> escalated : solve requests help
     failed --> paused : action(solve) -> decompose subtasks
     failed --> escalated : action(solve) -> Loop Guard / budget exhausted / BLOCKED
-    escalated --> queued : resolve_escalation()
+    escalated --> queued : resume or resolve with resume_tasks enabled
     paused --> queued : action(resume)
 ```
+
+The diagram follows one task ID. Retrying a failed or cancelled task inserts a new queued row. When `solve` chooses a retry from `failed` or `review`, it also creates a new task. Each claim increments the fencing token so a stale worker cannot overwrite a later result.
 
 ### 5.2 SQLite Schema & Backward Compatibility (`synapse_core/storage/database.py`)
 
 - Default path: `.synapse/tasks.sqlite3` (overridable via `SYNAPSE_DATA`).
-- Manages 13 core tables (`configuration`, `tasks` [44 columns], `worker_usage`, `artifact_cache`, `attempts`, `escalations`, `experiences`, `events`, `plans`, `plan_requests`, `adrs`, `telemetry_records`, `experiments`) plus `alpha_meta` when Alpha export settings are initialized.
+- A fresh database has 13 core tables (`configuration`, `tasks` [45 columns], `worker_usage`, `artifact_cache`, `attempts`, `escalations`, `experiences`, `events`, `plans`, `plan_requests`, `adrs`, `telemetry_records`, `experiments`) plus `alpha_meta` when Alpha export settings are initialized.
 - `Database.init_schema()` inspects `PRAGMA table_info(tasks)` and applies additive `ALTER TABLE` migrations automatically so legacy V1 databases upgrade cleanly in place without data loss.
 
 ---

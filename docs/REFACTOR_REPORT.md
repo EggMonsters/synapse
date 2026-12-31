@@ -1,8 +1,28 @@
 # Synapse Architecture Refactoring Report / 全项目架构重构报告
 
-- **Branch**: `ai/gemini-refactor` (isolated worktree, branched cleanly from `main` @ `5e5109a`; `main` untouched)
+- The original review candidate was `ai/gemini-refactor` at `01fcf9c`, based on `main` at `5e5109a`.
 - **Date**: 2026-12-31
 - **Scope**: Structural reorganization, technical-debt cleanup, experiment isolation, test organization, and documentation alignment. Zero new business features (no EXP-006 logic added); zero paid or live model API calls executed.
+
+---
+
+## Integration review
+
+The first Windows review run had two errors in 328 tests. Both worktree tests passed in isolation. Restoring the entire process environment after other tests had removed empty Git configuration values. The tests now patch a copy of the environment. The original suite also missed a broken token estimator import in `--local-stress`.
+
+| Review change | Verification |
+| --- | --- |
+| `371532c` uses the same breaker implementation with separate state for the judge and each worker key. It also isolates test settings. | Three consecutive failures trigger a 60-second cooldown. Tests cover per-key isolation, reset on success and expiry. Both Windows worktree tests passed in the full run. |
+| `91da8f6` restores the HTTP(S) loopback guard and updates the benchmark for the new context and execution modules. | Six tasks completed against a simulated endpoint with five generation requests. The test checks the selected source, 16K window adjustment, dependency order and cached repeat. |
+| `a322466` restores EXP-003 pricing validation and the EXP-005 all-tie result. | Tested the original rate ceiling, source text and number types. The paired test returns `1.0` when there are no discordant pairs. All 325 nonnegative win/loss combinations with up to 24 discordant pairs matched the baseline. |
+
+**Reviewed code at `a322466`** — `python -m unittest discover -s tests -t . -v` passed **333/333** tests in 29.54 seconds on Windows with Python 3.12.1. All 314 baseline test methods remain present. Sections 1–7 describe the original candidate, with corrected measurements.
+
+- `python -m synapse_core.verification.code_health` counted 383 Python files, 49,918 code lines, mean complexity 5.26, maximum complexity 103, 66 duplicate groups and no module import cycles. An independent AST scan found no imports from core into experiments or from EXP-005 into EXP-004.
+- A temporary loopback server served all 10 web assets. The checks covered state, ETag 304, cross-origin rejection, providers, performance, plans, analytics, Alpha, research and the CLI submission, verification and stop commands. All eight experiment entry points accepted `--help`.
+- Two independent copies of the same read-only SQLite snapshot passed integrity checks and preserved all 47 task rows. The old and new engines returned identical state, plans, buffer status and events. Only `generated_at` differed in analytics.
+- EXP-004 passed 20/20 packages and 22/22 fingerprint probes. Across the R, K, C, DS and J dry runs, only time measurements and version metadata differed from the baseline.
+- EXP-005 validated 12 packages and 120 stored Docker receipts. All 24 dry-run pairs (12 cloud and 12 local) matched the baseline after excluding time measurements, version metadata and temporary worker IDs. These checks evaluated report compatibility without live inference or container execution.
 
 ---
 
@@ -19,7 +39,7 @@ This refactor transformed Synapse from a flat 30-file root directory (with a 3,3
 
 ## 2. Quantitative Before / After Comparison
 
-> **Measurement Methodology**: All metrics in Section 2.1 were measured programmatically by identical AST analyzers (`audit_metrics.py` and `synapse_core/verification/code_health.py`) against `main @ 5e5109a` (Before) and `ai/gemini-refactor @ 57069f0` (After). Qualitative architectural assessments are separated explicitly into Section 2.2.
+> Section 2.1 compares tracked Python files at `5e5109a` and the original refactor candidate. The integration review repeated the code-health scan on clean Git archives. The original one-off `audit_metrics.py` script is outside the repository. Its tokenizer counts lines spanned by multiline strings, including blank and comment-like lines. The repository's `code_health.py` skips blank lines and lines starting with `#` after indentation. Each row below uses one consistent counting method across both revisions.
 
 ### 2.1 Tool-Measured Metrics
 
@@ -29,10 +49,11 @@ This refactor transformed Synapse from a flat 30-file root directory (with a 3,3
 | **Total tracked `.py` files (incl. 252 frozen `benchmarks/`)** | `audit_metrics.py` / `code_health.py` | 307 | 382 *(+75 modular files & `__init__.py`)* | +75 |
 | **Non-benchmark `.py` files (Core + Exp + Tests)** | `audit_metrics.py` | 55 (20 core / 10 exp / 25 tests) | 130 (70 core / 29 exp / 31 tests) | +75 |
 | **Total effective LOC (all tracked `.py`)** | `code_health.py` | 47,385 | 49,827 | +5.2% *(exports, types, facades)* |
-| **Core eLOC / Experiments eLOC (excl. tests & benchmarks)** | `audit_metrics.py` | 17,743 (**62.2%**) / 10,773 (**37.8%**) | 19,166 (**63.2%**) / 11,180 (**36.8%**) | Stable ratio |
+| **Core / experiments (excluding tests and frozen benchmarks)** | `code_health.py` | 17,704 (**62.6%**) / 10,597 (**37.4%**) | 19,166 (**63.2%**) / 11,180 (**36.8%**) | Core +0.6 percentage points |
+| **Core / experiments (token-bearing lines)** | Python `tokenize` | 17,743 (**62.2%**) / 10,773 (**37.8%**) | 19,199 (**62.8%**) / 11,353 (**37.2%**) | Core +0.6 percentage points |
 | **Max single file lines (entire repo)** | `audit_metrics.py` | 3,380 (`exp004_runner.py`) | **1,922** (`synapse_core/verification/gates.py`) | **−43.1%** |
 | **Max single file lines (core)** | `audit_metrics.py` | 2,326 (`alpha_research.py`) | **1,922** (`synapse_core/verification/gates.py`) | **−17.4%** |
-| **Max single file lines (`engine.py` coordinator)** | `audit_metrics.py` | 2,116 (`engine.py`) | **439** (`synapse_core/core/engine.py`) | **−79.3%** |
+| **Physical lines in the engine coordinator** | `code_health.py` | 2,116 (`engine.py`) | **386** (`synapse_core/core/engine.py`) | **−81.8%** |
 | **Max single file lines (experiments)** | `audit_metrics.py` | 3,380 (`exp004_runner.py`) | **1,421** (`experiments/benchmarks/pilot_level1.py`) | **−58.0%** |
 | **Max function length (entire repo)** | `code_health.py` | 718L (`telemetry.py::_compute_analytics_from_dataset`) | **528L** (`experiments/benchmarks/pilot_level1.py::run_pilot`) | **−26.5%** |
 | **Max function length (core)** | `code_health.py` | 718L (`telemetry.py::_compute_analytics_from_dataset`) | **291L** (`synapse_core/verification/code_health.py::analyze_project`) | **−59.5%** |
@@ -73,7 +94,7 @@ synapse/
 ├── benchmarks/
 ├── docs/
 ├── skills/
-├── tests/   (25 flat test_*.py files + BOM-encoded __init__.py)
+├── tests/   (24 flat test_*.py files + BOM-encoded __init__.py)
 └── web/
 ```
 
@@ -147,7 +168,7 @@ All **29** deleted files were flat root modules whose implementations were migra
 | `pilot_level1.py` | `experiments/benchmarks/pilot_level1.py` | Isolated benchmark pilot; deduplicated `_run_git`/`utc_now` & removed unused imports |
 | `experiments_exp001_exp002.py` | `experiments/exp001_002/runner.py` | Isolated EXP-001/002; removed private cross-calls & unused `providers` import |
 | `experiment_exp003_ablation.py` | `experiments/exp003/ablation.py` | Isolated EXP-003 ablation; removed unused `math`/`solver` imports |
-| `experiment_exp003_deepseek.py` | `experiments/exp003/deepseek.py` | Isolated EXP-003-DS; deduplicated `load_pricing` via `experiments.common.pricing` |
+| `experiment_exp003_deepseek.py` | `experiments/exp003/deepseek.py` | Isolated EXP-003-DS and shared field validation via `experiments.common.pricing` |
 | `exp004_runner.py` | `experiments/exp004/{gate0,pilots_krj,pilot_c_ds,runner}.py` + `experiments/common/*` | Split 3,380L monolith & extracted shared cost/checkpoint/sandbox/GPU infra |
 | `exp005_policy.py` | `experiments/exp005/policy.py` | Isolated frozen EXP-005 policy |
 | `exp005_preflight.py` | `experiments/exp005/preflight.py` | Isolated EXP-005 preflight verifier |
@@ -190,10 +211,10 @@ Additional verified dead code cleaned in place:
 | **Solver retry, Loop Guard & escalation** | `tests/unit/test_solver.py`, `tests/integration/test_v2_integration.py` | **PASS** |
 | **Model adapter request/response & DeepSeek usage** | `tests/unit/test_providers.py`, `tests/regression/test_portability.py`, `tests/regression/test_refactor_baseline.py` | **PASS** |
 | **EXP-004 Gate 0** | `python -m experiments.exp004.runner --gate0` & `python experiments/exp004/runner.py --help` | **PASS — 20/20 problems, 22/22 offline R probes** |
-| **EXP-005 offline preflight** | `python -m experiments.exp005.preflight --root E:/Projects/Tools/synapse/.synapse/exp005` | **PASS — 12/12 packages, 120/120 Docker receipts verified** |
+| **EXP-005 offline preflight** | `python -m experiments.exp005.preflight --root <private-exp005-dir>` | **PASS — 12/12 packages, 120/120 Docker receipts verified** |
 | **EXP-005 offline dry-run** | `python -m experiments.exp005.runner --layer cloud --pairs 4,5 --exp005-root ... --out <tmp>` | **PASS — 2/2 pairs completed offline (`dry_run=true`)** |
 | **Static hygiene & whitespace** | `git diff --check`, AST cycle check (`cycles=0`), reverse-dep check (`0`) | **PASS** |
-| **Main worktree isolation** | `git -C E:/Projects/Tools/synapse status --short` | **PASS — completely clean on `main @ 5e5109a`** |
+| **Main worktree isolation** | `git -C <main-worktree> status --short` | **PASS — clean on `main @ 5e5109a` during the original audit** |
 
 ### 6.2 Explicitly Unverified Items (By Policy / Environment Scope)
 
@@ -206,7 +227,7 @@ Additional verified dead code cleaned in place:
 ## 7. Git Branch & Commit History
 
 - **Branch**: `ai/gemini-refactor` (base: `main @ 5e5109a`)
-- **Remote / Merge State**: Local commits only — no `git push`, no merge into `main`, no rewritten history.
+- The table records the ten local commits as submitted for review, before integration.
 
 | # | Commit SHA | Summary |
 | :-: | :--- | :--- |
@@ -219,4 +240,4 @@ Additional verified dead code cleaned in place:
 | 7 | `36e2221` | `refactor: isolate experiment infrastructure` |
 | 8 | `57069f0` | `chore: remove verified dead code` |
 | 9 | `55b81e6` | `docs: update architecture and contributor guides` |
-| 10 | *(HEAD)* | `chore: fix trailing whitespace and eof newlines` |
+| 10 | `01fcf9c` | `chore: fix trailing whitespace and eof newlines` |

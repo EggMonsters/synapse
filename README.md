@@ -104,7 +104,7 @@ Compare strategies within each row. The cloud pass-rate difference was +2.5 perc
 ```bash
 git clone https://github.com/EggMonsters/synapse.git
 cd synapse
-python -m unittest discover
+python -m unittest discover -s tests -t .
 ```
 
 ### 2. Launch the Local Dashboard
@@ -130,9 +130,10 @@ Run from any target project directory (or wire [skills/synapse/SKILL.md](skills/
 # Check server, worker, and queue status
 python /path/to/synapse/synapse.py status --brief --limit 3
 
-# Submit a code-review task with source file context
+# From the Synapse checkout, review the methods that claim, cancel and retry tasks
 python /path/to/synapse/synapse.py submit "Audit race conditions in queue cancel/retry" \
-  --kind review --file engine.py --wait 300
+  --kind review --file synapse_core/core/lifecycle.py --file synapse_core/execution/executor.py \
+  --target-fn claim --target-fn action --target-fn _action_cancel --target-fn _action_retry --wait 300
 
 # Submit a targeted fix using AST extraction (--target-fn) and verbatim output checks
 python /path/to/synapse/synapse.py submit "Handle empty input by returning an empty list" \
@@ -162,7 +163,8 @@ flowchart TD
     Host["Host Agent / CLI (synapse.py -> synapse_core/cli)"] --> HTTP["Loopback HTTP Server (synapse_core/web :8787)"]
     WebUI["Web Dashboard (web/*)"] --> HTTP
     HTTP --> Svc["TaskService Facade (synapse_core/core/service.py)"]
-    Svc --> Eng["Engine Coordinator (synapse_core/core/engine.py)"]
+    HTTP --> Eng["Engine Coordinator (synapse_core/core/engine.py)"]
+    Svc --> Eng
     Eng --> Life["TaskLifecycle (core/lifecycle.py)"]
     Eng --> Exec["TaskExecutor (execution/executor.py)"]
     Eng --> Sched["Scheduler & WorkerPool (scheduling/*)"]
