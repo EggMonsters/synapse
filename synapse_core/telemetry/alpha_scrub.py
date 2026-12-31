@@ -623,5 +623,3 @@ def delete_collected_data(db: sqlite3.Connection, *, include_experiments: bool =
         "last_export_ts_reset": True,
         "tasks_untouched": True,
     }
-
-

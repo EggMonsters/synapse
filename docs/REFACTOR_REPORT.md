@@ -218,4 +218,5 @@ Additional verified dead code cleaned in place:
 | 6 | `c364e31` | `refactor: extract storage and task lifecycle` |
 | 7 | `36e2221` | `refactor: isolate experiment infrastructure` |
 | 8 | `57069f0` | `chore: remove verified dead code` |
-| 9 | *(HEAD — this commit)* | `docs: update architecture and contributor guides` |
+| 9 | `55b81e6` | `docs: update architecture and contributor guides` |
+| 10 | *(HEAD)* | `chore: fix trailing whitespace and eof newlines` |

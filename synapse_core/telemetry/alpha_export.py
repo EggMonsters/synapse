@@ -688,5 +688,3 @@ def export_zip_package(
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     filename = f"synapse-alpha-{install_id[:8]}-{stamp}.zip"
     return filename, zip_bytes, manifest
-
-

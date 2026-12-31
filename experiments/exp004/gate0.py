@@ -563,5 +563,3 @@ def run_pilot_r_offline() -> dict[str, Any]:
         "errors": errors,
         "cases": cases,
     }
-
-

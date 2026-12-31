@@ -314,5 +314,3 @@ class DockerSandboxEvaluator:
                 "tail": "" if all_passed else text.strip()[-2000:],
                 "upstream_updated_check": upstream_updated_summary,
             }
-
-

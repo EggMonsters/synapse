@@ -1,7 +1,7 @@
 # Synapse 全项目代码审计与重构方案（REFACTOR AUDIT）
 
-> **审计基线**：Git 分支 `main` @ `5e5109a`（重构工作分支 `ai/gemini-refactor`，独立工作树 `E:\Projects\Tools\synapse-worktrees\gemini-refactor`）  
-> **运行环境**：Python 3.12.1（纯标准库 + SQLite + Git，零第三方依赖）  
+> **审计基线**：Git 分支 `main` @ `5e5109a`（重构工作分支 `ai/gemini-refactor`，独立工作树 `E:\Projects\Tools\synapse-worktrees\gemini-refactor`）
+> **运行环境**：Python 3.12.1（纯标准库 + SQLite + Git，零第三方依赖）
 > **审计方式**：静态 AST / Tokenizer 全仓扫描（`audit_metrics.py` + 内置 `code_health.py`）与人工逐模块源码核验相结合。下文所有指标均明确标注「工具测量」或「人工判断」。
 
 ---

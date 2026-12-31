@@ -531,5 +531,3 @@ def verify_readonly_answer(
         if not file_hits:
             return False, "missing_file_reference"
     return True, "accepted"
-
-
