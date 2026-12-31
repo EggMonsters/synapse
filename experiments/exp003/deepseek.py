@@ -60,7 +60,10 @@ _WT_SEQ = itertools.count(3001)
 
 
 def load_pricing(path, model):
-    return pricing_mod.load_pricing(path, expected_model=model)
+    """Keep the EXP-003 rate ceiling and original source and number representations."""
+    if not model:
+        raise ValueError("model 字段与实参不匹配")
+    return pricing_mod.read_pricing(path, expected_model=model, max_rate=1e300)
 
 
 MODULE_FILES = [

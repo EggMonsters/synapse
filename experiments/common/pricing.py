@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from pathlib import Path
 from typing import Any
 
 
-def load_pricing(path: str | Path, expected_model: str | None = None) -> dict[str, Any]:
-    """Validate and load a peak/off-peak per-1M-token pricing JSON file."""
+def read_pricing(
+    path: str | Path, expected_model: str | None = None, *, max_rate: float = sys.float_info.max
+) -> dict[str, Any]:
+    """Validate the shared pricing fields while preserving the original JSON values."""
     p = Path(path)
     try:
         data = json.loads(p.read_text(encoding="utf-8-sig"))
@@ -25,17 +28,28 @@ def load_pricing(path: str | Path, expected_model: str | None = None) -> dict[st
     source = data.get("source")
     if not isinstance(source, str) or not source.strip():
         raise ValueError("计价配置缺少非空 source 字段")
+    result = {"model": model, "source": source}
     for section in ("peak_usd_per_1m", "offpeak_usd_per_1m"):
         obj = data.get(section)
         if not isinstance(obj, dict):
             raise ValueError(f"计价配置缺少 {section}")
+        rates = {}
         for key in ("cache_hit", "cache_miss", "output"):
             val = obj.get(key)
-            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
-                raise ValueError(f"计价配置 {section}.{key} 必须是非负有限数字")
+            # Check the bounds before converting integers that may exceed float range.
+            if type(val) not in (int, float) or not 0 <= val <= max_rate or not math.isfinite(val):
+                raise ValueError(f"计价配置 {section}.{key} 必须是非负有限数字且不超过 {max_rate}")
+            rates[key] = val
+        result[section] = rates
+    return result
+
+
+def load_pricing(path: str | Path, expected_model: str | None = None) -> dict[str, Any]:
+    """Normalize values for EXP-004/005 cost tracking and checkpoint fingerprints."""
+    data = read_pricing(path, expected_model)
     return {
-        "model": model,
-        "source": source.strip(),
+        "model": data["model"],
+        "source": data["source"].strip(),
         "peak_usd_per_1m": {k: float(data["peak_usd_per_1m"][k]) for k in ("cache_hit", "cache_miss", "output")},
         "offpeak_usd_per_1m": {k: float(data["offpeak_usd_per_1m"][k]) for k in ("cache_hit", "cache_miss", "output")},
     }

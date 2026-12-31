@@ -325,6 +325,24 @@ class Exp005RunnerUnitTests(unittest.TestCase):
         self.assertFalse(r5.verify_readonly_answer("review", "This answer never mentions any allowed module name at all.", ["src/a.py"])[0])
         self.assertTrue(r5.verify_readonly_answer("review", "In src/a.py, parse_val must preserve whitespace and handle empty input safely.", ["src/a.py"])[0])
 
+    def test_exact_paired_p_matches_legacy_report_for_ties_and_discordant_pairs(self):
+        def arm(passed):
+            return dict(primary_auto_passed=passed, final_passed=passed, stage1_passed=passed)
+
+        def paired_p(outcomes):
+            pairs = [
+                {"repo_slot": "R1", "arms": {"A": arm(a), "B": arm(b)}}
+                for a, b in outcomes
+            ]
+            return r5.summarize_exp005_report({"pairs": pairs})["exact_paired_p"]
+
+        ties = [(True, True), (False, False)]
+        self.assertEqual(paired_p([]), 1.0)
+        self.assertEqual(paired_p(ties), 1.0)
+        self.assertEqual(paired_p(ties + [(False, True)] * 4), 0.125)
+        self.assertEqual(paired_p([(True, False)] * 4), 0.125)
+        self.assertEqual(paired_p([(True, False), (False, True)]), 1.0)
+
     def test_dry_run_archive_immutability_and_partial_resume_provenance(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -352,6 +370,7 @@ class Exp005RunnerUnitTests(unittest.TestCase):
                 self.assertEqual(first_doc["summary"]["pairs_completed"], 2)
                 self.assertEqual(first_doc["summary"]["A_primary_auto"], 2)
                 self.assertEqual(first_doc["summary"]["B_primary_auto"], 2)
+                self.assertEqual(first_doc["summary"]["exact_paired_p"], 1.0)
                 # Blind manifest must not leak arm label A/B
                 bk = json.loads((art_dir / "blind_key.json").read_text(encoding="utf-8"))
                 self.assertEqual(len(bk), 4)

@@ -148,6 +148,19 @@ class PricingTests(unittest.TestCase):
         result = exp.load_pricing(path, "model-a")
         self.assertEqual(result, self._valid_config())
 
+    def test_exp003_preserves_pricing_values_and_historical_upper_bound(self):
+        config = self._valid_config()
+        config["source"] = " source label "
+        rates = config["peak_usd_per_1m"]
+        rates.update(cache_hit=1, output=1e300)
+        result = exp.load_pricing(self._write(config), "model-a")
+        self.assertEqual(result, config)
+        self.assertIsInstance(result["peak_usd_per_1m"]["cache_hit"], int)
+        for amount in (1e301, 10**350):
+            rates["output"] = amount
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                exp.load_pricing(self._write(config), "model-a")
+
     def test_model_mismatch(self):
         path = self._write(self._valid_config())
         with self.assertRaises(ValueError):
