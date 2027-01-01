@@ -2,7 +2,7 @@
 
 # Synapse
 
-**A local-first framework for asynchronous scheduling across heterogeneous AI models**
+**A framework for asynchronous task scheduling across heterogeneous AI compute resources**
 
 *A frontier model breaks work into tasks and stores them in a persistent queue. Smaller models work through the queue in the background. The host agent returns later to review the results.*
 
